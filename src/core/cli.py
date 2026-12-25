@@ -5,6 +5,7 @@
 # the Discord app nor ./run has to be open.
 import argparse
 import asyncio
+import os
 import re
 import sys
 from datetime import datetime as dt, tzinfo
@@ -27,6 +28,7 @@ from src.util import (
 
 TEXT_CHANNEL_TYPES = (0, 5)  # text, announcement
 FORUM_CHANNEL_TYPES = (15, 16)  # forum, media; these only hold threads
+SEARCH_PAGE = 25  # results per request, the most Discord gives
 MESSAGE_LINK = re.compile(
     r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|\d+)/(\d+)/(\d+)"
 )
@@ -49,14 +51,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     note = commands.add_parser("note", help="save messages to scrolls/logs")
     _add_collection(note, WHO, newest=False)
-    note.add_argument(
-        "--format",
-        nargs="+",
-        choices=FORMATS,
-        default=["list"],
-        metavar="FORMAT",
-        help=f"one or more of {', '.join(FORMATS)} (default: list); one file each",
-    )
+    _add_format(note)
+
+    search = commands.add_parser("search", help="print messages containing some text")
+    search.add_argument("text", help="words to look for, quoted if more than one")
+    _add_collection(search, WHO, newest=True)
+
+    note_links = commands.add_parser("note-links", help="save exactly these messages")
+    note_links.add_argument("links", nargs="+", metavar="link", help="message link")
+    _add_format(note_links)
 
     delete = commands.add_parser("delete", help="delete your own messages")
     _add_collection(delete, ("me",), newest=True)
@@ -72,6 +75,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_place(sendto)
     sendto.add_argument("message", nargs="+")
     return parser
+
+
+def _add_format(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--format",
+        nargs="+",
+        choices=FORMATS,
+        default=["list"],
+        metavar="FORMAT",
+        help=f"one or more of {', '.join(FORMATS)} (default: list); one file each",
+    )
 
 
 def _add_place(parser: argparse.ArgumentParser) -> Any:
@@ -204,6 +218,43 @@ async def _note(client: discord.Client, config: dict, args: Any, query: Query) -
         await serf.sweep(client.user, places, query, ledger.add, ledger, required)
 
 
+async def _search(
+    client: discord.Client, config: dict, args: Any, query: Query
+) -> None:
+    """Print matches from Discord's own search, one per line, saving nothing."""
+    if args.guild:
+        place = guild = await client.fetch_guild(_guild_id(config, args.guild))
+    else:
+        place = await _channel(client, _channel_id(config, args))
+        guild = getattr(place, "guild", None)
+    filters: dict[str, Any] = {}
+    if query.who != "everyone":
+        ids = query.users if query.who == "users" else (client.user.id,)
+        filters["authors"] = [discord.Object(user_id) for user_id in ids]
+    if query.start:
+        filters["after"] = discord.Object(discord.utils.time_snowflake(query.start) - 1)
+    if query.end:
+        filters["before"] = discord.Object(discord.utils.time_snowflake(query.end))
+    zone = resolve_zone(config)
+    found = 0
+    async for whisp in place.search(
+        args.text, limit=query.count, oldest_first=not query.newest, **filters
+    ):
+        found += 1
+        # Not jump_url: without a gateway, a server's results don't know their server.
+        link = (
+            f"https://discord.com/channels/{guild.id if guild else '@me'}"
+            f"/{whisp.channel.id}/{whisp.id}"
+        )
+        when = f"{whisp.created_at.astimezone(zone):%Y-%m-%d %H:%M}"
+        text = " ".join(whisp.content.split())
+        print(f"{link}\t{when}\t{whisp.author.name}\t{text}")
+        if found % SEARCH_PAGE == 0:
+            await asyncio.sleep(serf.HISTORY_PAUSE)
+    if not found:
+        print("No messages found")
+
+
 async def _delete(client: discord.Client, config: dict, args: Any, query: Query) -> None:
     whisps: list[Any] = []
     places = await _places(client, config, args, query)
@@ -229,24 +280,50 @@ def _read_links(links: list[str]) -> dict[int, list[int]]:
     return {channel_id: list(ids) for channel_id, ids in targets.items()}
 
 
-async def _delete_links(
-    client: discord.Client, config: dict, args: Any, targets: dict[int, list[int]]
-) -> None:
+async def _fetch_links(
+    client: discord.Client, targets: dict[int, list[int]]
+) -> list[Any]:
     whisps: list[Any] = []
     for channel_id, message_ids in targets.items():
         channel = await _channel(client, channel_id)
         for message_id in message_ids:
             await asyncio.sleep(serf.HISTORY_PAUSE)
             try:
-                whisp = await channel.fetch_message(message_id)
+                whisps.append(await channel.fetch_message(message_id))
             except discord.NotFound:  # e.g. deleted by an earlier, interrupted run
                 print(f"Not found: {message_id} in {channel}")
-                continue
-            # Discord itself lets moderators delete other people's.
-            if whisp.author != client.user:
-                raise ValueError(f"Not your message, nothing deleted: {whisp.jump_url}")
-            whisps.append(whisp)
+    return whisps
+
+
+async def _delete_links(
+    client: discord.Client, config: dict, args: Any, targets: dict[int, list[int]]
+) -> None:
+    whisps = await _fetch_links(client, targets)
+    for whisp in whisps:
+        # Discord itself lets moderators delete other people's.
+        if whisp.author != client.user:
+            raise ValueError(f"Not your message, nothing deleted: {whisp.jump_url}")
     await _shred(client, config, args, whisps)
+
+
+async def _note_links(
+    client: discord.Client, args: Any, targets: dict[int, list[int]]
+) -> None:
+    places: dict[int, list[Any]] = {}
+    for whisp in await _fetch_links(client, targets):
+        places.setdefault(whisp.channel.id, []).append(whisp)
+    if not places:
+        print("No messages found")
+        return
+    # The channel's folder, or the closest one that covers them all.
+    folder = os.path.commonpath(
+        [chisel.shelf(args.user, whisps[0].channel) for whisps in places.values()]
+    )
+    run = [client.user.id, "links", *sorted(map(str, targets.items()))]
+    with chisel.Ledger(args.format, run, folder) as ledger:
+        for channel_id, whisps in places.items():
+            if channel_id not in ledger.cursors:  # saved before a crash
+                ledger.add(channel_id, whisps[-1].id, whisps)
 
 
 async def _shred(
@@ -273,10 +350,12 @@ def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
 async def run(args: argparse.Namespace) -> None:
     config = open_toml("config")
     query = None
-    if args.command in ("note", "delete"):  # bad input fails before any request
+    if args.command in ("note", "search", "delete"):  # bad input fails before any request
         query = resolve_query([args.who, args.how, *args.when], config, args.newest)
-    elif args.command == "delete-links":
+    elif args.command in ("note-links", "delete-links"):
         targets = _read_links(args.links)
+    if args.command == "search" and not args.text.strip():
+        raise ValueError("search needs some text")
     token = resolve_user_token(args.user)
     client = discord.Client()
     try:
@@ -294,6 +373,10 @@ async def run(args: argparse.Namespace) -> None:
                 print(f"{channel.id}\t{person.name if person else channel}")
         elif args.command == "note":
             await _note(client, config, args, query)
+        elif args.command == "note-links":
+            await _note_links(client, args, targets)
+        elif args.command == "search":
+            await _search(client, config, args, query)
         elif args.command == "delete":
             await _delete(client, config, args, query)
         elif args.command == "delete-links":

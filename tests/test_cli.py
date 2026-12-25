@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import tempfile
 import time
 import unittest
@@ -81,6 +82,7 @@ class FakeDiscord:
         self.fail_after = None  # history requests allowed before a 400
         self.history_calls = 0
         self.sent = []
+        self.searches = []
 
     def app(self):
         app = web.Application()
@@ -92,6 +94,8 @@ class FakeDiscord:
         app.router.add_get("/channels/{c}", self.channel)
         app.router.add_get("/channels/{c}/messages", self.history)
         app.router.add_get("/channels/{c}/threads/search", self.search_threads)
+        app.router.add_get("/guilds/{g}/messages/search", self.search)
+        app.router.add_get("/channels/{c}/messages/search", self.search)
         app.router.add_post("/channels/{c}/messages", self.send)
         app.router.add_delete("/channels/{c}/messages/{m}", self.delete)
         return app
@@ -166,6 +170,27 @@ class FakeDiscord:
         found = page(self.messages[channel], **{k: int(v) for k, v in request.query.items()})
         return reply(found)
 
+    async def search(self, request):
+        """Like Discord: every word has to match, and results don't name their server."""
+        query = request.query
+        self.searches.append(query)
+        if "c" in request.match_info:
+            channels = [request.match_info["c"]]
+        else:
+            channels = query.getall("channel_id", None) or [c for c in self.messages if c != DM]
+        low, high = int(query.get("min_id", 0)), int(query.get("max_id", 1 << 63))
+        found = [
+            m for c in channels for m in self.messages[c]
+            if all(word in m["content"].lower() for word in query["content"].lower().split())
+            and m["author"]["id"] in query.getall("author_id", [ME, PAL, STRANGER])
+            and low < int(m["id"]) < high
+        ]
+        found.sort(key=lambda m: int(m["id"]), reverse=query.get("sort_order") != "asc")
+        hits = found[:int(query["limit"])]
+        threads = {m["channel_id"] for m in hits} & set(self.threads)
+        return reply({"messages": [[m] for m in hits], "total_results": len(found),
+                      "threads": [self._thread(t) for t in threads], "members": []})
+
     async def send(self, request):
         body = await request.json()
         self.sent.append((request.match_info["c"], body["content"]))
@@ -225,7 +250,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         out = io.StringIO()
         prompt = mock.Mock(side_effect=EOFError if answer is None else [answer])
         with contextlib.redirect_stdout(out), mock.patch("builtins.input", prompt):
-            await cli.run(cli.build_parser().parse_args(["me", *line.split()]))
+            await cli.run(cli.build_parser().parse_args(["me", *shlex.split(line)]))
         self.prompt = prompt
         return out.getvalue()
 
@@ -587,6 +612,79 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.count(), 501 - 3)
         self.assertIn(int(late["id"]), self.ids())
         self.assertFalse({m["message_id"] for m in saved} & set(self.ids()))
+
+    def say(self, channel, hour, text, author=ME):
+        m = message(START + timedelta(hours=hour), author, channel, 50, content=text)
+        self.discord.messages[channel].append(m)
+        self.discord.messages[channel].sort(key=lambda m: int(m["id"]))
+        guild = "@me" if channel == DM else GUILD
+        return f"https://discord.com/channels/{guild}/{channel}/{m['id']}"
+
+    async def test_search_prints_matches_and_saves_nothing(self):
+        self.discord.add_thread(THREAD, GENERAL, [])
+        first = self.say(GENERAL, 30, "Acme is\nthe worst")
+        second = self.say(THREAD, 40, "left acme")
+        theirs = self.say(NEWS, 50, "acme news", author=PAL)
+        dm = self.say(DM, 60, "acme again")
+        self.assertEqual(await self.cli("search acme me now -g home"),
+                         f"{second}\t2024-01-22 16:00\tu1\tleft acme\n"
+                         f"{first}\t2024-01-22 06:00\tu1\tAcme is the worst\n")
+        for line, links in (
+            ("search acme everyone now -g home --oldest", [first, second, theirs]),
+            ("search acme users now -g home", [theirs]),
+            ("search acme everyone num 1 -g home", [theirs]),
+            ("search 'worst acme' everyone now -s home", [first]),
+            ("search acme me now -c 700", [dm]),
+            ("search acme me date 01222024 -g home", [second, first]),
+            ("search acme me date 01222024 01222024-1600 -g home", [first]),
+            ("search acme me now 01222024-1600 -g home", [second]),
+        ):
+            with self.subTest(line):
+                out = await self.cli(line)
+                self.assertEqual([row.split("\t")[0] for row in out.splitlines()], links)
+        self.assertEqual(await self.cli("search nothing me now -g home"), "No messages found\n")
+        self.assertFalse(self.logs.exists())
+
+    async def test_search_reads_every_page(self):
+        out = await self.cli("search msg me now -s home")
+        links = [row.split("\t")[0] for row in out.splitlines()]
+        self.assertEqual(links, self.links(GENERAL)[::-1])
+        self.assertEqual(len(self.discord.searches), 7)  # 166 messages, 25 at a time
+        out = await self.cli("search msg me num 30 -s home --oldest")
+        self.assertEqual([row.split("\t")[0] for row in out.splitlines()], self.links(GENERAL)[:30])
+
+    async def test_search_needs_text(self):
+        with self.assertRaisesRegex(ValueError, "needs some text"):
+            await self.cli("search ' ' me now -s home")
+
+    async def test_found_messages_can_be_saved_and_deleted(self):
+        self.discord.add_thread(THREAD, GENERAL, [])
+        links = [self.say(GENERAL, 30, "acme one"), self.say(THREAD, 40, "acme two")]
+        out = await self.cli("search acme me now -g home")
+        found = " ".join(row.split("\t")[0] for row in out.splitlines())
+        out = await self.cli(f"note-links {found} --format list full-list")
+        paths = [Path(line) for line in out.splitlines()]
+        self.assertEqual({path.parent for path in paths}, {self.logs / "me/Home"})
+        simple, full = (json.loads(path.read_text()) for path in paths)
+        self.assertEqual({m["content"] for m in simple}, {"acme one", "acme two"})
+        self.assertEqual({m["jump_url"] for m in full}, set(links))
+        self.assertEqual({m["channel"] for m in full}, {"general", "thread800"})
+        self.assertEqual(self.partial(), [])
+        self.assertIn("Deleted 2, skipped 0", await self.cli(f"delete-links {found} -y"))
+
+    async def test_note_links_folders_and_missing_messages(self):
+        mine, theirs = self.links(GENERAL)[0], self.links(GENERAL, PAL)[0]
+        gone = mine.rsplit("/", 1)[0] + "/1"
+        out = await self.cli(f"note-links {theirs} {gone} {mine} {mine}")
+        self.assertIn("Not found: 1 in general", out)
+        path = Path(out.splitlines()[-1])
+        self.assertEqual(path.parent, self.logs / "me/Home/general")
+        ids = [m["message_id"] for m in json.loads(path.read_text())]
+        self.assertEqual(ids, sorted(int(link.rsplit("/", 1)[1]) for link in (mine, theirs)))
+        out = await self.cli(f"note-links {mine} {self.links(DM)[0]}")
+        self.assertEqual(Path(out.splitlines()[-1]).parent, self.logs / "me")
+        self.assertEqual(await self.cli(f"note-links {gone}"),
+                         "Not found: 1 in general\nNo messages found\n")
 
     async def test_dms(self):
         self.assertEqual(await self.cli("dms"), f"{DM}\tu{PAL}\n{GROUP_DM}\tthe gang\n")
