@@ -393,6 +393,36 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         await self.cli(f"delete mn -c {THREAD} --yes")
         self.assertEqual({m["author"]["id"] for m in self.discord.messages[THREAD]}, {PAL})
 
+    async def test_note_channel_includes_its_threads_but_delete_does_not(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2))
+        self.discord.add_thread(POST, FORUM, self.hours(POST, 1))
+        for place in ("-s home", "-c 600"):
+            out = await self.cli(f"note mn {place} --key 2")
+            path = Path(out.split()[-1])
+            self.assertEqual(path.parent, self.logs / "me/Home/general")
+            channels = [m["channel"] for m in json.loads(path.read_text())]
+            self.assertEqual(channels, ["general"] * 166 + ["thread800"] * 2)
+        await self.cli("delete mn -s home --yes")
+        self.assertEqual((self.count(), self.count(THREAD)), (500 - 166, 2))
+
+    async def test_note_channel_resumes_inside_a_thread(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, *range(1, 301)))
+        # general takes 7 requests; fail after the thread's first page.
+        await self.interrupt("note an -s home", after=9)
+        await self.cli("note an -s home")
+        ids = [m["message_id"] for m in self.saved()[0]]
+        expected = self.discord.messages[GENERAL] + self.discord.messages[THREAD]
+        self.assertEqual(ids, [int(m["id"]) for m in expected])
+
+    async def test_note_count_spans_a_channel_and_its_threads(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2, 3))
+        await self.cli("note ak 01212024 502 -s home")
+        self.assertEqual(len(self.saved()[0]), 502)
+
+    async def test_note_unreadable_channel_is_an_error(self):
+        with self.assertRaises(discord.Forbidden):
+            await self.cli(f"note an -c {SECRET}")
+
     async def test_delete_guild_covers_threads_but_skips_archived_ones(self):
         self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2))
         self.discord.add_thread(OLD_THREAD, GENERAL, self.hours(OLD_THREAD, 3))

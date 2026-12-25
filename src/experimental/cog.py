@@ -42,7 +42,7 @@ class Experimental(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, raw_reaction) -> None:
-        if self.stalker is not None and self.bot.server is not None:
+        if self.stalker is not None and (self.bot.server or {}).get("channel"):
             message = await self.stalker.on_raw_react(raw_reaction, self.bot)
             if message is not None:
                 await self.bot.server.get("channel").send(message)

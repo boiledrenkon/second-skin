@@ -16,9 +16,11 @@ import discord
 
 from src.core import bot, chisel, serf
 from src.util import BASE_DIR
-from tests.test_cli import CONFIG, DM, GENERAL, GUILD, ME, PAL, START, message, user
+from tests.test_cli import (
+    CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, user,
+)
 
-CORE = {"reset_cfg", "which_channel", "set_channel", "reset_channel", "sendto",
+CORE = {"reset_cfg", "which_channel", "set_server", "set_channel", "reset_connection", "sendto",
         "note", "nott", "delete", "delet"}
 EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat", "where", "diagnostic"}
 
@@ -112,6 +114,23 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         ids = [m["message_id"] for m in json.loads(path.read_text())]
         self.assertEqual(ids, [int(m["id"]) for m in self.history[:250]])
 
+    async def test_note_includes_the_threads_of_a_channel(self):
+        guild = discord.Guild(state=self.state, data={"id": GUILD, "name": "Home"})
+        home = discord.TextChannel(state=self.state, guild=guild, data={
+            "id": GENERAL, "type": 0, "name": "general", "position": 0})
+        self.bot.server = {"channel": home, "server": guild}
+        fake = FakeDiscord()
+        fake.add_thread(THREAD, GENERAL, [])
+        found = {"threads": [fake._thread(THREAD)], "has_more": False}
+        self.history = [message(START, PAL, GENERAL)]
+        with mock.patch.object(self.state.http, "request", mock.AsyncMock(return_value=found)):
+            await self.say("¡note an 01212024 0 2")
+        self.assertEqual(self.errors, [])
+        [path] = self.logs.rglob("*.json")
+        self.assertEqual(path.parent, self.logs / "me" / "Home" / "general")
+        self.assertEqual([m["channel"] for m in json.loads(path.read_text())],
+                         ["general", "thread800"])
+
     async def test_experimental_is_opt_in(self):
         self.assertEqual({c.name for c in self.bot.commands}, CORE)
         from src.experimental.cog import Experimental
@@ -119,12 +138,72 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await self.bot.add_cog(Experimental(self.bot))
         self.assertEqual({c.name for c in self.bot.commands}, CORE | EXPERIMENTAL)
 
-    async def test_set_channel_without_access_keeps_the_old_one(self):
-        self.bot.server = old = {"channel": self.dm, "server": None}
+    def home(self, *names):
+        """A server with these text channels, then a forum thread, all cached."""
+        guild = discord.Guild(state=self.state, data={"id": GUILD, "name": "My Home"})
+        self.state._add_guild(guild)
+        for n, name in enumerate(names):
+            guild._add_channel(discord.TextChannel(state=self.state, guild=guild, data={
+                "id": str(int(GENERAL) + n), "type": 0, "name": name, "position": n}))
+        fake = FakeDiscord()
+        fake.add_thread(THREAD, GENERAL, [])
+        guild._add_thread(discord.Thread(guild=guild, state=self.state, data=fake._thread(THREAD)))
+        return guild
+
+    async def reply(self, line):
         with mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()) as send:
-            await self.say("¡set_channel home")
-        self.assertIs(self.bot.server, old)
-        self.assertIn("No access", send.await_args.args[0])
+            await self.say(line)
+        self.assertEqual(self.errors, [])
+        return send.await_args.args[0]
+
+    async def test_set_server_then_channel(self):
+        guild = self.home("general", "news", "12")
+        for where in ("home", "my home", "My Home", GUILD):  # home is in servers.toml
+            with self.subTest(where):
+                self.bot.server = None
+                self.assertEqual(await self.reply(f"¡set_server {where}"),
+                                 "Now connected to: My Home, no channel set")
+                self.assertIs(self.bot.server["server"], guild)
+        for where, channel_id, shown in (
+            ("news", "601", "news::My Home"), ("#News", "601", "news::My Home"),
+            ("<#600>", "600", "general::My Home"), ("600", "600", "general::My Home"),
+            ("12", "602", "12::My Home"), ("thread800", THREAD, "thread800::My Home"),
+            ("", DM, str(self.dm)),
+        ):
+            with self.subTest(where):
+                await self.reply("¡set_server home")
+                self.assertEqual(await self.reply(f"¡set_channel {where}".strip()),
+                                 f"Now connected to: {shown}")
+                self.assertEqual(self.bot.server["channel"].id, int(channel_id))
+
+    async def test_a_bad_server_or_channel_keeps_the_old_one(self):
+        self.home("general", "twin", "twin")
+        await self.reply("¡set_server home")
+        await self.reply("¡set_channel general")
+        old = self.bot.server
+        refused = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access")
+        with mock.patch.object(self.state.http, "get_channel", mock.AsyncMock(side_effect=refused)):
+            for line, answer in (
+                ("¡set_channel nowhere", "Channel not found: nowhere"),
+                ("¡set_channel 999", "Channel not found: 999"),
+                ("¡set_channel twin", "Several channels match twin"),
+                ("¡set_server nowhere", "Server not found: nowhere"),
+                ("¡set_server", "Not in a server"),
+            ):
+                with self.subTest(line):
+                    self.assertEqual(await self.reply(line), answer)
+                    self.assertIs(self.bot.server, old)
+
+    async def test_a_server_without_a_channel_does_nothing(self):
+        self.home("general")
+        await self.reply("¡set_server home")
+        for line in ("¡delete mn 01212024", "¡delet mn 01212024", "¡note an 01212024", "¡sendto hi"):
+            with self.subTest(line):
+                self.assertEqual(await self.reply(line), "Connected to My Home, no channel set")
+        self.assertEqual((self.deleted, list(self.logs.rglob("*.json"))), ([], []))
+        await self.reply("¡reset_connection")
+        await self.say("¡delete mk 01212024 5")  # not connected: where it's typed
+        self.assertEqual(len(self.deleted), 5)
 
     async def test_repeat_stops(self):
         from src.experimental import cog

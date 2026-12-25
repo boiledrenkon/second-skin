@@ -179,3 +179,78 @@ class Intern:
                 """
         )
         return len(whisps) - skipped, skipped
+
+
+async def threads(
+    client: discord.Client, channel: Any, start: Optional[dt] = None
+) -> list[Any]:
+    """The threads in a channel that you can read, oldest first.
+
+    Threads with no messages since start are left out.
+    """
+    # Only this endpoint, which the library doesn't wrap, lists active threads
+    # without a gateway. It returns archived and private ones too.
+    route = discord.http.Route(
+        "GET", "/channels/{channel_id}/threads/search", channel_id=channel.id
+    )
+    params = {"sort_by": "creation_time", "sort_order": "desc", "limit": 25}
+    since = discord.utils.time_snowflake(start) if start else 0
+    found: list[Any] = []
+    while True:
+        data = await client.http.request(route, params=params)
+        found += [
+            discord.Thread(guild=channel.guild, state=client._connection, data=d)
+            for d in data["threads"]
+        ]
+        await asyncio.sleep(HISTORY_PAUSE)
+        if not data["threads"] or not data["has_more"]:
+            break
+        params["max_id"] = found[-1].id
+    return [
+        thread
+        for thread in reversed(found)
+        if thread.last_message_id is None or thread.last_message_id >= since
+    ]
+
+
+async def with_threads(
+    client: discord.Client, channel: Any, start: Optional[dt]
+) -> list[Any]:
+    """A channel followed by its threads, if it's a kind that has them."""
+    if not isinstance(channel, discord.TextChannel):
+        return [channel]
+    return [channel, *await threads(client, channel, start)]
+
+
+async def sweep(
+    user: Any,
+    places: list[Any],
+    flags: str,
+    start: Optional[dt],
+    target: Optional[int],
+    users: Collection[int],
+    keep: Callable[[int, int, list[Any]], None],
+    ledger: Any = None,
+    required: Any = None,
+) -> None:
+    """Collect from each place in turn, continuing from ledger, if given.
+
+    Passes each page to keep(channel id, last message id, matching messages).
+    Places you can't read are skipped, except for required.
+    """
+    intern = Intern(user)
+    count = ledger.count if ledger else 0
+    cursors = dict(ledger.cursors) if ledger else {}
+    for place in places:
+        left = None if target is None else target - count
+        if flags[1] == "k" and left < 1:
+            break
+        intern.setup(flags, place, start, left, users, cursors.get(place.id))
+        try:
+            async for last, basket in intern.pages():
+                count += len(basket)
+                keep(place.id, last, basket)
+        except discord.Forbidden:
+            if place is required:
+                raise
+            print(f"Skipped {place}: no access")

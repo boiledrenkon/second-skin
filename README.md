@@ -85,7 +85,8 @@ pal = 123456789012345678
 ```
 
 Where: `-s` a server's `gen` channel, `-c` a channel, thread or DM id, `-g` a whole
-server (name or id) including its threads and forum posts. `delete` only takes your
+server (name or id) including its threads and forum posts. `note` on a channel also
+saves its threads; `delete` on a channel leaves them alone. `delete` only takes your
 own messages (`m`) and asks first; `-y` skips that. It skips messages Discord won't
 delete, such as those in archived threads.
 
@@ -98,12 +99,13 @@ All commands are prefixed with `¡`.
 
 | Command | Description |
 | --- | --- |
-| `¡set_channel <name>` | Connect to a server/channel defined in `servers.toml`. |
+| `¡set_server [where]` | Connect to a server: its name, its name in `servers.toml`, or its id. On its own, the one you're in. |
+| `¡set_channel [where]` | Pick a channel or thread: its name, a `#mention` or its id. On its own, the one you're in. |
 | `¡which_channel [l]` | Show current connection (`l` lists configured servers). |
-| `¡reset_channel` | Disconnect. |
+| `¡reset_connection` | Disconnect. |
 | `¡sendto <text...>` | Send a message to the connected channel. |
 | `¡reset_cfg` | Reload `servers.toml`. |
-| `¡note [flags] [date] [n] [key]` | Scrape & archive messages (see flags). |
+| `¡note [flags] [date] [n] [key]` | Scrape & archive messages, threads included (see flags). |
 | `¡delete [flags] [date] [n]` | Scrape & delete matching messages. |
 
 `¡nott` and `¡delet` are the same without default flags and date. To give a key

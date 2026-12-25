@@ -125,35 +125,10 @@ async def _guild_channels(
     ]
 
 
-async def _threads(client: discord.Client, channel: Any) -> list[Any]:
-    """Every thread in a channel that you can read, oldest first."""
-    # Only this endpoint, which the library doesn't wrap, lists active threads
-    # without a gateway. It returns archived and private ones too.
-    route = discord.http.Route(
-        "GET", "/channels/{channel_id}/threads/search", channel_id=channel.id
-    )
-    params = {"sort_by": "creation_time", "sort_order": "desc", "limit": 25}
-    threads: list[Any] = []
-    while True:
-        data = await client.http.request(route, params=params)
-        threads += [
-            discord.Thread(guild=channel.guild, state=client._connection, data=d)
-            for d in data["threads"]
-        ]
-        await asyncio.sleep(serf.HISTORY_PAUSE)
-        if not data["threads"] or not data["has_more"]:
-            return threads[::-1]
-        params["max_id"] = threads[-1].id
-
-
 async def _guild_places(
     client: discord.Client, guild_id: int, start: Optional[dt]
 ) -> list[Any]:
-    """A server's text channels, each followed by its threads, and forum posts.
-
-    Threads with no messages since start are left out.
-    """
-    since = discord.utils.time_snowflake(start) if start else 0
+    """A server's text channels, each followed by its threads, and forum posts."""
     places: list[Any] = []
     types = TEXT_CHANNEL_TYPES + FORUM_CHANNEL_TYPES
     for channel in await _guild_channels(client, guild_id, types):
@@ -161,16 +136,10 @@ async def _guild_places(
         if not forum:
             places.append(channel)
         try:
-            threads = await _threads(client, channel)
+            places += await serf.threads(client, channel, start)
         except discord.Forbidden:
-            if forum:  # for a text channel, _collect says so
+            if forum:  # for a text channel, sweep() says so
                 print(f"Skipped {channel}: no access")
-            continue
-        places += [
-            thread
-            for thread in threads
-            if thread.last_message_id is None or thread.last_message_id >= since
-        ]
     return places
 
 
@@ -178,7 +147,11 @@ async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     if getattr(args, "guild", None):
         start, _ = resolve_input(args.date, args.target, config)
         return await _guild_places(client, _guild_id(config, args.guild), start)
-    return [await _channel(client, _channel_id(config, args))]
+    channel = await _channel(client, _channel_id(config, args))
+    if args.command == "note":
+        start, _ = resolve_input(args.date, args.target, config)
+        return await serf.with_threads(client, channel, start)
+    return [channel]  # delete and sendto only touch what was named
 
 
 # ------------------------------------------------------------------------------
@@ -204,25 +177,17 @@ async def _collect(
     Continues from ledger, if given.
     """
     start, target = resolve_input(args.date, args.target, config)
-    users = resolve_users(config)
-    intern = Intern(client.user)
-    count = ledger.count if ledger else 0
-    cursors = ledger.cursors if ledger else {}
-
-    for channel in places:
-        left = None if target is None else target - count
-        if args.flags[1] == "k" and left < 1:
-            break
-        cursor = cursors.get(channel.id)
-        intern.setup(args.flags, channel, start, left, users, cursor)
-        try:
-            async for last, basket in intern.pages():
-                count += len(basket)
-                keep(channel.id, last, basket)
-        except discord.Forbidden:
-            if not args.guild:
-                raise
-            print(f"Skipped {channel}: no access")
+    await serf.sweep(
+        client.user,
+        places,
+        args.flags,
+        start,
+        target,
+        resolve_users(config),
+        keep,
+        ledger,
+        required=None if args.guild else places[0],
+    )
 
 
 async def _note(client: discord.Client, config: dict, args: Any) -> None:
