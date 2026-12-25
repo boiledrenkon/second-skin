@@ -69,52 +69,11 @@ gen = 123456789012345678   # channel id to connect to
 pal = 123456789012345678
 ```
 
-## CLI
-
-```sh
-./cli myaccount servers                                    # all your servers, with ids
-./cli myaccount channels myserver                          # channel ids in a server
-./cli myaccount note everyone date 01212024 -s myserver    # one day of a server's gen channel
-./cli myaccount note users now 01212024 -g myserver        # listed users, whole server
-./cli myaccount note everyone num 50 --newest -s myserver  # the latest 50 messages
-./cli myaccount delete me num 1 -c 1234567890              # your latest message in one channel
-./cli myaccount delete me date 01212024 01252024 -s myserver  # yours from those five days
-./cli myaccount sendto -s myserver hello there
-```
-
-Where: `-s` a server's `gen` channel, `-c` a channel, thread or DM id, `-g` a whole
-server (name or id) including its threads and forum posts. `note` on a channel also
-saves its threads; `delete` on a channel leaves them alone. `delete` only takes your
-own messages (`me`) and asks first; `-y` skips that. It skips messages Discord won't
-delete, such as those in archived threads.
-
-`delete` starts from your newest message and `note` from the oldest; `--oldest` and
-`--newest` change that. Exports are in date order either way.
-
-`note` saves as it goes. If it stops early, run the same command again to
-continue; to start over instead, delete `scrolls/partial/` first.
-
-## Bot commands
-
-All commands are prefixed with `¡`.
-
-| Command | Description |
-| --- | --- |
-| `¡set_server [where]` | Connect to a server: its name, its name in `config.toml`, or its id. On its own, the one you're in. |
-| `¡set_channel [where]` | Pick a channel or thread: its name, a `#mention` or its id. On its own, the one you're in. |
-| `¡which_connection` | Show current connection. |
-| `¡list [servers\|channels] [here]` | List your servers, or the connected server's channels and active threads. Prints in the terminal; `here` replies in Discord instead, where others may see it. |
-| `¡reset_connection` | Disconnect. |
-| `¡sendto <text...>` | Send a message to the connected channel. |
-| `¡reset_cfg` | Reload `config.toml`. |
-| `¡note <who> <how> [newest\|oldest] [format ...]` | Scrape & archive messages, threads included (see below). |
-| `¡delete <who> <how> [newest\|oldest] [-y]` | Scrape & delete matching messages. Asks first in the channel you type in; anything but `yes` within a minute cancels. `-y` skips that. |
-
-`<who>` and `<how>` are the same as in the CLI, but `¡delete me now -y` needs a date.
-
 ## Which messages
 
-First **whose**:
+`note` and `delete` take the same `<who>` and `<how>` in the terminal and in Discord.
+
+First **whose**, `<who>`:
 
 | Who | Messages from |
 | --- | --- |
@@ -122,7 +81,7 @@ First **whose**:
 | `users` | the `[users]` in `config.toml` |
 | `everyone` | everyone |
 
-Then **how far**:
+Then **how far**, `<how>`:
 
 | How | Meaning |
 | --- | --- |
@@ -137,7 +96,7 @@ stops there.
 ## Formats
 
 `note` writes one file per format. Name as many as you want: `--format list full-map`
-in the CLI, or just `list full-map` in the bot.
+in the CLI, or just `list full-map` in Discord.
 
 | Format | Output |
 | --- | --- |
@@ -145,7 +104,69 @@ in the CLI, or just `list full-map` in the bot.
 | `full-list` | every field, such as attachments, replies and the channel |
 | `map`, `full-map` | the same, with each message under a `date###user###id` key |
 
+## CLI
+
+All commands start with `./cli <username>`.
+
+| Command | Description |
+| --- | --- |
+| `servers` | List your servers, with ids. |
+| `channels <server>` | List a server's text channels, with ids. |
+| `note <who> <how> <where> [--newest] [--format ...]` | Save messages. On a channel, also saves its threads. |
+| `delete <who> <how> <where> [--oldest] [-y]` | Delete your own messages (`<who>` is always `me`). Asks first; `-y` skips that. On a channel, leaves its threads alone. |
+| `sendto <where> <text...>` | Send a message, without asking first. |
+
+See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
+for `--format`. `<where>` is one of:
+
+| Where | Meaning |
+| --- | --- |
+| `-s <server>` | the server's `gen` channel in `config.toml` |
+| `-c <id>` | a channel, thread or DM |
+| `-g <server>` | a whole server, by its name in `config.toml` or its id, including its threads and forum posts (not for `sendto`) |
+
+`delete` starts from your newest message and `note` from the oldest; `--oldest` and
+`--newest` change that. Exports are in date order either way.
+
+`delete` skips messages Discord won't delete, such as those in archived threads.
+
+`note` saves as it goes. If it stops early, run the same command again to
+continue; to start over instead, delete `scrolls/partial/` first.
+
+## Discord Message Interface
+
+With `./run <username>` open, type these in any Discord channel. All commands are
+prefixed with `¡`.
+
+| Command | Description |
+| --- | --- |
+| `¡set_server [where]` | Connect to a server: its name, its name in `config.toml`, or its id. On its own, the one you're in. |
+| `¡set_channel [where]` | Pick a channel or thread: its name, a `#mention` or its id. On its own, the one you're in. |
+| `¡which_connection` | Show current connection. |
+| `¡list [servers\|channels] [here]` | List your servers, or the connected server's channels and active threads. Prints in the terminal; `here` replies in Discord instead, where others may see it. |
+| `¡reset_connection` | Disconnect. |
+| `¡sendto <text...>` | Send a message to the connected channel. |
+| `¡reset_cfg` | Reload `config.toml`. |
+| `¡note <who> <how> [newest\|oldest] [format ...]` | Scrape & archive messages, threads included. |
+| `¡delete <who> <how> [newest\|oldest] [-y]` | Scrape & delete matching messages. Asks first in the channel you type in; anything but `yes` within a minute cancels. `-y` skips that. |
+
+See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
+for `format`. `¡delete me now -y` needs a date.
+
 ## Examples
+
+In the terminal:
+
+| Command | What it does |
+| --- | --- |
+| `./cli myaccount note everyone date 01212024 -s myserver` | Save one day of a server's `gen` channel. |
+| `./cli myaccount note users now 01212024 -g myserver` | Save the listed users' messages since 21 Jan 2024, whole server. |
+| `./cli myaccount note everyone num 50 --newest -s myserver` | Save the latest 50 messages. |
+| `./cli myaccount delete me num 1 -c 1234567890` | Delete your latest message in one channel. |
+| `./cli myaccount delete me date 01212024 01252024 -s myserver` | Delete your messages from 21 to 25 Jan 2024. |
+| `./cli myaccount sendto -s myserver hello there` | Send "hello there". |
+
+In Discord:
 
 ```text
 ¡delete me now 01212024
