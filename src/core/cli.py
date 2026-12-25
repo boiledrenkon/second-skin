@@ -5,6 +5,7 @@
 # the Discord app nor ./run has to be open.
 import argparse
 import asyncio
+import re
 import sys
 from datetime import datetime as dt, tzinfo
 from typing import Any, Optional
@@ -26,6 +27,9 @@ from src.util import (
 
 TEXT_CHANNEL_TYPES = (0, 5)  # text, announcement
 FORUM_CHANNEL_TYPES = (15, 16)  # forum, media; these only hold threads
+MESSAGE_LINK = re.compile(
+    r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|\d+)/(\d+)/(\d+)"
+)
 
 
 # ------------------------------------------------------------------------------
@@ -41,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     channels = commands.add_parser("channels", help="list a server's text channels")
     channels.add_argument("guild", help="server name or id")
 
+    commands.add_parser("dms", help="list your DMs and group DMs")
+
     note = commands.add_parser("note", help="save messages to scrolls/logs")
     _add_collection(note, WHO, newest=False)
     note.add_argument(
@@ -55,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     delete = commands.add_parser("delete", help="delete your own messages")
     _add_collection(delete, ("me",), newest=True)
     delete.add_argument("-y", "--yes", action="store_true", help="don't ask first")
+
+    links = commands.add_parser(
+        "delete-links", help="delete exactly these messages of yours"
+    )
+    links.add_argument("links", nargs="+", metavar="link", help="message link")
+    links.add_argument("-y", "--yes", action="store_true", help="don't ask first")
 
     sendto = commands.add_parser("sendto", help="send a message")
     _add_place(sendto)
@@ -202,6 +214,45 @@ async def _delete(client: discord.Client, config: dict, args: Any, query: Query)
         lambda _, __, basket: whisps.extend(basket),
         required=None if args.guild else places[0],
     )
+    await _shred(client, config, args, whisps)
+
+
+def _read_links(links: list[str]) -> dict[int, list[int]]:
+    """Message ids by channel id, without repeats."""
+    targets: dict[int, dict[int, None]] = {}  # inner dicts as ordered sets
+    for link in links:
+        match = MESSAGE_LINK.fullmatch(link)
+        if match is None:
+            raise ValueError(f"Not a message link: '{link}'")
+        channel_id, message_id = map(int, match.groups())
+        targets.setdefault(channel_id, {})[message_id] = None
+    return {channel_id: list(ids) for channel_id, ids in targets.items()}
+
+
+async def _delete_links(
+    client: discord.Client, config: dict, args: Any, targets: dict[int, list[int]]
+) -> None:
+    whisps: list[Any] = []
+    for channel_id, message_ids in targets.items():
+        channel = await _channel(client, channel_id)
+        for message_id in message_ids:
+            await asyncio.sleep(serf.HISTORY_PAUSE)
+            try:
+                whisp = await channel.fetch_message(message_id)
+            except discord.NotFound:  # e.g. deleted by an earlier, interrupted run
+                print(f"Not found: {message_id} in {channel}")
+                continue
+            # Discord itself lets moderators delete other people's.
+            if whisp.author != client.user:
+                raise ValueError(f"Not your message, nothing deleted: {whisp.jump_url}")
+            whisps.append(whisp)
+    await _shred(client, config, args, whisps)
+
+
+async def _shred(
+    client: discord.Client, config: dict, args: Any, whisps: list[Any]
+) -> None:
+    """Delete whisps, asking first unless told not to."""
     if not whisps:
         print("No messages found")
         return
@@ -224,6 +275,8 @@ async def run(args: argparse.Namespace) -> None:
     query = None
     if args.command in ("note", "delete"):  # bad input fails before any request
         query = resolve_query([args.who, args.how, *args.when], config, args.newest)
+    elif args.command == "delete-links":
+        targets = _read_links(args.links)
     token = resolve_user_token(args.user)
     client = discord.Client()
     try:
@@ -234,13 +287,21 @@ async def run(args: argparse.Namespace) -> None:
             guild_id = _guild_id(config, args.guild)
             for channel in await _guild_channels(client, guild_id):
                 print(f"{channel.id}\t{channel}")
+        elif args.command == "dms":
+            for channel in await client.fetch_private_channels():
+                # str() of a DM is "Direct Message with name#0"; groups have no recipient.
+                person = getattr(channel, "recipient", None)
+                print(f"{channel.id}\t{person.name if person else channel}")
         elif args.command == "note":
             await _note(client, config, args, query)
         elif args.command == "delete":
             await _delete(client, config, args, query)
+        elif args.command == "delete-links":
+            await _delete_links(client, config, args, targets)
         elif args.command == "sendto":
             channel = (await _places(client, config, args))[0]
-            await channel.send(" ".join(args.message))
+            sent = await channel.send(" ".join(args.message))
+            print(sent.jump_url)
     finally:
         await client.close()
 

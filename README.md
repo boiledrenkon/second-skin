@@ -112,9 +112,11 @@ All commands start with `./cli <username>`.
 | --- | --- |
 | `servers` | List your servers, with ids. |
 | `channels <server>` | List a server's text channels, with ids. |
+| `dms` | List your DMs and group DMs, with ids. |
 | `note <who> <how> <where> [--newest] [--format ...]` | Save messages. On a channel, also saves its threads. |
 | `delete <who> <how> <where> [--oldest] [-y]` | Delete your own messages (`<who>` is always `me`). Asks first; `-y` skips that. On a channel, leaves its threads alone. |
-| `sendto <where> <text...>` | Send a message, without asking first. |
+| `delete-links <link...> [-y]` | Delete exactly these messages of yours, by their Discord message links (`jump_url` in the `full` formats). Asks first; `-y` skips that. |
+| `sendto <where> <text...>` | Send a message, without asking first. Prints its link. |
 
 See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
 for `--format`. `<where>` is one of:
@@ -152,6 +154,19 @@ prefixed with `¡`.
 
 See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
 for `format`. `¡delete me now -y` needs a date.
+
+## Agents
+
+Open any agent that can run commands (Claude Code, Codex, Cursor...) in this folder and ask:
+
+- "Save my DMs with pal from last year."
+- "What did we decide about the trip in myserver?"
+- "Find everything I wrote about my old job and delete it."
+
+[`AGENTS.md`](AGENTS.md) tells it how, and to ask you before it deletes or sends anything.
+That is an instruction, not a lock: keep your agent's own command approval on.
+
+> ⚠️ Messages the agent reads, including other people's, are sent to its AI provider.
 
 ## Examples
 

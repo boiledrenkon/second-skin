@@ -57,12 +57,13 @@ def open_toml(file: str):
 # MAIN                                                                         |
 # ------------------------------------------------------------------------------
 def resolve_user_token(name):
-    souls = open_toml("tokens")
-    return (
-        souls["tokens"][name]
-        if souls["tokens"].get(name)
-        else exit("Please use valid username")
-    )
+    tokens = open_toml("tokens").get("tokens", {})
+    if not tokens.get(name):
+        known = ", ".join(account for account, token in tokens.items() if token)
+        raise ValueError(
+            f"No token for '{name}' in src/tokens.toml. Accounts: {known or 'none'}"
+        )
+    return tokens[name]
 
 
 def resolve_zone(config) -> ZoneInfo:
