@@ -3,7 +3,7 @@
 <td width="136"><img src="assets/logo.svg" width="110" alt=""></td>
 <td>
 
-# Second Skin
+<h1 align="center">Second Skin</h1>
 
 A personal Discord **self-bot** for archiving and deleting your own message
 history. It logs into your account (not a bot account), saves channel history as JSON
