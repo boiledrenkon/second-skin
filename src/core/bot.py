@@ -1,6 +1,7 @@
 import argparse
 import logging
 import sys
+from datetime import datetime as dt
 from functools import partial
 from typing import Any, Optional, Sequence
 
@@ -12,6 +13,7 @@ from src.util import open_toml, resolve_input, resolve_user_token, resolve_users
 
 MAX_GATEWAY_MESSAGE = 256 * 1024 * 1024  # bytes
 MAX_CHAT_MESSAGE = 2000  # characters
+USAGE = "<m|g|a><k|n|d> [MMDDYYYY[-HHMM]] [count] [newest|oldest]"
 
 
 def location(server: dict) -> str:
@@ -48,7 +50,6 @@ class MessageCollector(commands.Bot):
         self.account = account  # name in tokens.toml
         self.cog_types = (Core, *extras)
         # Operational state — populated in on_ready (needs self.user to exist)
-        self.intern: Optional[serf.Intern] = None
         self.config: Any = None
         self.server: Optional[dict] = None
 
@@ -60,7 +61,6 @@ class MessageCollector(commands.Bot):
     # LIFECYCLE / EVENTS
     # ------------------------------------------------------------------
     def init_state(self) -> None:
-        self.intern = serf.Intern(self.user)
         self.config = open_toml("servers")
         self.server = None
 
@@ -205,95 +205,95 @@ class Core(commands.Cog):
             await ctx.send(f"Connected to {location(self.bot.server)}")
         return channel
 
-    @commands.command()
-    async def note(
-        self,
-        ctx: commands.Context,
-        collect_flags: str = "an",
-        start_date: str = "09102023",
-        target: Optional[str] = None,
-        form_key: int = 1,
-    ) -> None:
-        await self.nott(ctx, collect_flags, start_date, target, form_key)
+    async def _read(
+        self, ctx: commands.Context, flags: str, words: tuple[str, ...], newest: bool
+    ) -> Optional[tuple[Any, Optional[dt], list[int], bool]]:
+        """(channel, start, numbers, newest) from a command's arguments.
 
-    @commands.command()
-    async def nott(
-        self,
-        ctx: commands.Context,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str] = None,
-        form_key: int = 1,
-    ) -> None:
-        start, count = resolve_input(start_date, target, self.bot.config)
+        None, after saying what's wrong, if they can't be used.
+        """
         channel = await self._target_channel(ctx)
         if channel is None:
+            return None
+        if not flags:
+            await ctx.send(f"Usage: ¡{ctx.invoked_with} {USAGE}")
+            return None
+        for word in words:
+            if word in ("newest", "oldest"):
+                newest = word == "newest"
+        words = tuple(word for word in words if word not in ("newest", "oldest"))
+        try:
+            start, numbers = resolve_input(words, self.bot.config)
+            serf.Intern(self.bot.user).setup(
+                flags,
+                channel,
+                start,
+                numbers[0] if numbers else None,
+                resolve_users(self.bot.config),
+            )
+        except ValueError as e:
+            await ctx.send(str(e))
+            return None
+        return channel, start, numbers, newest
+
+    @commands.command(aliases=["nott"])
+    async def note(self, ctx: commands.Context, flags: str = "", *words: str) -> None:
+        read = await self._read(ctx, flags, words, newest=False)
+        if read is None:
             return
+        channel, start, numbers, newest = read
+        count = (numbers[0] if numbers else 0) or None
+        form_key = numbers[1] if len(numbers) > 1 else 1
         users = resolve_users(self.bot.config)
-        listed = sorted(users) if collect_flags[:1] == "g" else None
+        listed = sorted(users) if flags[0] == "g" else None
         place = f"channel {channel.id}"
-        run = [self.bot.user.id, collect_flags, str(start), count, place, listed]
-        # Bad flags fail here, before any request. Not self.bot.intern: a second
-        # command would redirect this collection.
-        serf.Intern(self.bot.user).setup(collect_flags, channel, start, count, users)
+        run = [self.bot.user.id, flags, str(start), count, place, listed]
+        if newest:
+            run.append("newest")
         places = await serf.with_threads(self.bot, channel, start)
         folder = chisel.shelf(self.bot.account, channel)
         with chisel.Ledger(form_key, run, folder) as ledger:
             await serf.sweep(
                 self.bot.user,
                 places,
-                collect_flags,
+                flags,
                 start,
                 count,
                 users,
                 ledger.add,
                 ledger,
                 required=channel,
+                newest=newest,
+                before=ctx.message.id,
             )
 
-    @commands.command()
-    async def delete(
-        self,
-        ctx: commands.Context,
-        collect_flags: str = "mn",
-        start_date: str = "01282024",
-        target: Optional[str] = None,
-    ) -> None:
-        await self.delet(ctx, collect_flags, start_date, target)
-
-    @commands.command()
-    async def delet(
-        self,
-        ctx: commands.Context,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str] = None,
-    ) -> None:
-        channel = await self._target_channel(ctx)
-        if channel is None:
+    @commands.command(aliases=["delet"])
+    async def delete(self, ctx: commands.Context, flags: str = "", *words: str) -> None:
+        read = await self._read(ctx, flags, words, newest=True)
+        if read is None:
             return
-        self._setup_intern(channel, collect_flags, start_date, target)
-        try:
-            await self.bot.intern.reap()
-            await self.bot.intern.shred()
-        finally:
-            self.bot.intern.reset()
-
-    def _setup_intern(
-        self,
-        channel: Any,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str],
-    ) -> None:
-        start, count = resolve_input(start_date, target, self.bot.config)
-        self.bot.intern.setup(
-            collect_flags,
+        channel, start, numbers, newest = read
+        if len(numbers) > 1:
+            await ctx.send("Too many numbers: expected one count")
+            return
+        if flags[1] == "n" and start is None:
+            # Nothing here asks first, unlike ./cli.
+            await ctx.send("Flag n needs a date")
+            return
+        # Its own Intern: a second command would otherwise redirect this one.
+        intern = serf.Intern(self.bot.user)
+        intern.setup(
+            flags,
             channel,
             start,
-            count,
+            numbers[0] if numbers else None,
             resolve_users(self.bot.config),
+            newest=newest,
+            # So that the newest message isn't the command itself.
+            before=ctx.message.id,
         )
+        await intern.reap()
+        await intern.shred()
 
 
 def main() -> None:

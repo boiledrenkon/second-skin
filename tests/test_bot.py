@@ -17,11 +17,11 @@ import discord
 from src.core import bot, chisel, serf
 from src.util import BASE_DIR
 from tests.test_cli import (
-    CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, user,
+    CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, page, user,
 )
 
 CORE = {"list", "reset_cfg", "which_connection", "set_server", "set_channel", "reset_connection", "sendto",
-        "note", "nott", "delete", "delet"}
+        "note", "delete"}
 EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat", "where", "diagnostic"}
 
 
@@ -43,8 +43,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.deleted, self.errors = [], []
 
         async def logs_from(channel, limit, before=None, after=None, around=None):
-            found = [m for m in self.history if int(m["id"]) > (after or 0)]
-            return found[:limit][::-1]
+            return page(self.history, limit, before, after)
 
         async def delete_message(channel, message_id, **_):
             self.deleted.append(message_id)
@@ -70,7 +69,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     def message(self, content, author=ME):
         return discord.Message(
-            state=self.state, channel=self.dm, data=message(START, author, DM, content=content)
+            state=self.state, channel=self.dm,
+            data=message(START + timedelta(days=30), author, DM, content=content),
         )
 
     async def settle(self):
@@ -87,9 +87,34 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.deleted), 5)
 
     async def test_delet_without_a_date_deletes_nothing(self):
-        await self.say("¡delet mn")
+        for line, answer in (
+            ("¡delete", "Usage: ¡delete <m|g|a>"), ("¡delet", "Usage: ¡delet <m|g|a>"),
+            ("¡delete mn", "Flag n needs a date"), ("¡delete md", "Flag d needs a date"),
+            ("¡delete mk", "Flag k needs a message count"), ("¡delete 5", "Bad flags '5'"),
+            ("¡delete mk 1212024", "Bad date '1212024'"), ("¡delete mk 5 6", "Too many numbers"),
+            ("¡delete mn 01212024 5", "Flag n takes no count"), ("¡note", "Usage: ¡note <m|g|a>"),
+        ):
+            with self.subTest(line):
+                self.assertIn(answer, await self.reply(line))
         self.assertEqual(self.deleted, [])
-        self.assertEqual(len(self.errors), 1)
+
+    async def test_delete_newest_spares_the_command_itself(self):
+        mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
+        command = self.message("¡delete mk 2")
+        self.history.append(message(START + timedelta(days=30), ME, DM))
+        self.assertEqual(int(self.history[-1]["id"]), command.id)
+        await self.say("¡delete mk 2")
+        self.assertEqual(self.deleted, mine[:-3:-1])
+        self.deleted.clear()
+        await self.say("¡delete mk 2 oldest")
+        self.assertEqual(self.deleted, mine[:2])
+
+    async def test_note_newest_with_a_key(self):
+        await self.say("¡note ak 3 2 newest")
+        [path] = self.logs.rglob("*.json")
+        self.assertIn("-2-", path.name)
+        self.assertEqual([m["message_id"] for m in json.loads(path.read_text())],
+                         [int(m["id"]) for m in self.history[-3:]])
 
     async def test_note_writes_each_editor_key(self):
         await self.say("¡note ad 01212024 0 5")

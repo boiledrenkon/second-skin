@@ -80,7 +80,9 @@ pal = 123456789012345678
 ./cli me channels myserver                    # channel ids in a server
 ./cli me note ad 01212024 -s myserver         # one day of a server's gen channel
 ./cli me note gn 01212024 -g myserver --key 5 # listed users, whole server
-./cli me delete mk 01212024 20 -c 1234567890  # 20 of your messages in one channel
+./cli me note ak 50 --newest -s myserver      # the latest 50 messages
+./cli me delete mk 1 -c 1234567890            # your latest message in one channel
+./cli me delete mn 01212024-1430 -s myserver  # yours since 2:30 PM that day
 ./cli me sendto -s myserver hello there
 ```
 
@@ -89,6 +91,11 @@ server (name or id) including its threads and forum posts. `note` on a channel a
 saves its threads; `delete` on a channel leaves them alone. `delete` only takes your
 own messages (`m`) and asks first; `-y` skips that. It skips messages Discord won't
 delete, such as those in archived threads.
+
+The date is optional, except for `d`, and can include a time: `MMDDYYYY` or
+`MMDDYYYY-HHMM`. `delete` starts from your newest message and `note` from the oldest;
+`--oldest` and `--newest` change that. Either way nothing before the date is touched,
+and exports are in date order.
 
 `note` saves as it goes. If it stops early, run the same command again to
 continue; to start over instead, delete `scrolls/partial/` first.
@@ -106,11 +113,11 @@ All commands are prefixed with `¡`.
 | `¡reset_connection` | Disconnect. |
 | `¡sendto <text...>` | Send a message to the connected channel. |
 | `¡reset_cfg` | Reload `servers.toml`. |
-| `¡note [flags] [date] [n] [key]` | Scrape & archive messages, threads included (see flags). |
-| `¡delete [flags] [date] [n]` | Scrape & delete matching messages. |
+| `¡note <flags> [date] [n] [key] [newest\|oldest]` | Scrape & archive messages, threads included (see flags). |
+| `¡delete <flags> [date] [n] [newest\|oldest]` | Scrape & delete matching messages, **without asking first**. |
 
-`¡nott` and `¡delet` are the same without default flags and date. To give a key
-without a count, use 0 for the count: `¡note an 01212024 0 4`.
+Dates and directions work as in the CLI, but `¡delete` needs a date with `n`. To give a
+key without a count, use 0 for the count: `¡note an 01212024 0 4`.
 
 ### Experimental
 
@@ -131,7 +138,7 @@ Models are set in `src/experimental/models.toml`.
 ### Collection flags (`<scope><reap>`)
 
 Two letters select **whose** messages and
-**how far** to collect, from a `MMDDYYYY` start date.
+**how far** to collect, from an optional start date.
 
 **Scope** (whose messages):
 

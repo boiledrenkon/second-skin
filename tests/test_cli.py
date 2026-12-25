@@ -52,6 +52,14 @@ def reply(data, status=200):
     )
 
 
+def page(messages, limit, before=None, after=None):
+    """What Discord returns: up to limit messages, newest first."""
+    ordered = sorted(messages, key=lambda m: int(m["id"]))
+    if after is not None:
+        return [m for m in ordered if int(m["id"]) > after][:limit][::-1]
+    return [m for m in ordered if before is None or int(m["id"]) < before][-limit:][::-1]
+
+
 async def fake_headers(cls, *_):
     """Stands in for a lookup of current browser details on the internet."""
     return cls(platform="Windows", major_version=140, encoded_super_properties="",
@@ -142,10 +150,8 @@ class FakeDiscord:
         self.history_calls += 1
         if self.fail_after is not None and self.history_calls > self.fail_after:
             return reply({"code": 0, "message": "boom"}, status=400)
-        after, limit = int(request.query.get("after", 0)), int(request.query["limit"])
-        found = sorted((m for m in self.messages[channel] if int(m["id"]) > after),
-                       key=lambda m: int(m["id"]))[:limit]
-        return reply(found[::-1])  # Discord answers newest first
+        found = page(self.messages[channel], **{k: int(v) for k, v in request.query.items()})
+        return reply(found)
 
     async def send(self, request):
         body = await request.json()
@@ -347,7 +353,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(log), 23)
         self.assertEqual((log[0]["created_at"], log[-1]["created_at"]),
                          ("2024-03-10 05:00:00+00:00", "2024-03-11 03:00:00+00:00"))
-        self.assertIn("2024-03-10 to 2024-03-10", self.prompt.call_args.args[0])
+        self.assertIn("2024-03-10 00:00 to 2024-03-10 23:00", self.prompt.call_args.args[0])
 
     async def test_bad_timezone(self):
         for zone in ("Mars/Base", "", "../etc", 5):
@@ -505,6 +511,67 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
     async def test_channels_lists_only_text_channels(self):
         out = await self.cli("channels home")
         self.assertEqual(out.split(), [GENERAL, "general", NEWS, "news", SECRET, "secret", EMPTY, "empty"])
+
+    def ids(self, channel=GENERAL):
+        return [int(m["id"]) for m in self.discord.messages[channel]]
+
+    async def test_delete_takes_the_newest_unless_told_otherwise(self):
+        mine = [m["id"] for m in self.discord.messages[GENERAL] if m["author"]["id"] == ME]
+        for line, gone in (("delete mk 2", mine[-2:]), ("delete mk 01212024 2", mine[-4:-2]),
+                           ("delete mk 1 --oldest", mine[:1])):
+            with self.subTest(line):
+                before = self.ids()
+                await self.cli(f"{line} -s home --yes")
+                self.assertEqual(set(before) - set(self.ids()), set(map(int, gone)))
+
+    async def test_newest_stops_at_the_date(self):
+        for flags, count in (("mn", ""), ("mk", "400")):
+            with self.subTest(flags):
+                self.discord.messages[GENERAL] = self.hours(GENERAL, *range(300))
+                await self.cli(f"delete {flags} 01222024 {count} -s home --yes")
+                self.assertEqual(self.count(), 24)
+
+    async def test_times_of_day(self):
+        self.discord.messages[GENERAL] = self.hours(GENERAL, *range(48))
+        with mock.patch.dict(CONFIG, timezone="America/New_York"):
+            await self.cli("delete mn 01212024-1430 -s home", answer="n")
+            self.assertIn("Delete 28 messages from general, 2024-01-21 15:00 to 2024-01-22 18:00",
+                          self.prompt.call_args.args[0])
+            for direction in ("--newest", "--oldest"):  # a day from that time on
+                out = await self.cli(f"note ad 01212024-0500 -s home {direction}")
+                log = json.loads(Path(out.split()[-1]).read_text())
+                self.assertEqual((len(log), log[0]["created_at"]), (24, "2024-01-21 10:00:00+00:00"))
+
+    async def test_note_newest_is_written_in_date_order(self):
+        for key in (1, 2):
+            out = await self.cli(f"note ak 250 --newest -s home --key {key}")
+            log = json.loads(Path(out.split()[-1]).read_text())
+            self.assertEqual([m["message_id"] for m in log], self.ids()[-250:])
+
+    async def test_note_newest_resumes(self):
+        await self.interrupt("note an --newest -s home", after=2)
+        self.assertEqual([m["message_id"] for m in self.saved()[0]], self.ids()[-200:])
+        self.assertNotIn("Resuming", await self.cli("note an -s home"))  # another direction
+        self.assertIn("Resuming", await self.cli("note an --newest -s home"))
+        self.assertEqual([[m["message_id"] for m in log] for log in self.saved()], [self.ids()] * 2)
+
+    async def test_newest_counts_across_channels_and_threads(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 5, 497, 900))
+        self.discord.add_thread(POST, FORUM, self.hours(POST, 901))
+        out = await self.cli("note mk 3 --newest -s home --key 2")
+        log = json.loads(Path(out.split()[-1]).read_text())
+        self.assertEqual([(m["channel"], m["content"]) for m in log],
+                         [("thread800", "msg 497"), ("general", "msg 498"), ("thread800", "msg 900")])
+        await self.cli("delete mk 2 -g home --yes")
+        self.assertEqual((self.count(), self.count(THREAD), self.count(POST)), (500, 2, 0))
+
+    async def test_a_mistyped_date_is_not_a_count(self):
+        for words in ("1212024", "121024", "13012024", "01212024-2560", "01212024 5 6", "5 x"):
+            with self.subTest(words), self.assertRaises(ValueError):
+                await self.cli(f"delete mk {words} -s home --yes")
+        with self.assertRaisesRegex(ValueError, "use mk"):
+            await self.cli("delete mn 5 -s home --yes")
+        self.assertEqual(self.count(), 500)
 
     async def test_bad_input(self):
         for line in ("note an 1212024 -s home", "note ad -s home",

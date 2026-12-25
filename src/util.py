@@ -2,6 +2,7 @@ from datetime import datetime as dt
 from inspect import iscoroutinefunction
 from functools import wraps
 import os
+import re
 from zoneinfo import ZoneInfo
 
 import toml as tl
@@ -71,16 +72,28 @@ def resolve_zone(config) -> ZoneInfo:
         ) from None
 
 
-def resolve_input(start_date, cache_size, config):
-    if start_date:
-        if len(start_date) != 8 or not start_date.isdigit():
-            raise ValueError(f"Bad date '{start_date}': use MMDDYYYY")
-        start_date = dt.strptime(start_date, "%m%d%Y").replace(
-            tzinfo=resolve_zone(config)
-        )
-    if cache_size:
-        cache_size = int(cache_size)
-    return start_date or None, cache_size
+def resolve_input(words, config):
+    """Read "[date[-time]] [number ...]" as (start or None, numbers)."""
+    words = list(words)
+    start = None
+    if words and re.fullmatch(r"\d{8}(-\d{4})?", words[0]):
+        word = words.pop(0)
+        try:
+            start = dt.strptime(word, "%m%d%Y-%H%M" if "-" in word else "%m%d%Y")
+        except ValueError:
+            raise _bad_date(word) from None
+        start = start.replace(tzinfo=resolve_zone(config))
+    elif words and not re.fullmatch(r"\d{1,5}", words[0]):
+        # A longer number is a mistyped date. As a count it would match everything.
+        raise _bad_date(words[0])
+    for word in words:
+        if not re.fullmatch(r"\d+", word):
+            raise ValueError(f"Not a number: {word}")
+    return start, [int(word) for word in words]
+
+
+def _bad_date(word):
+    return ValueError(f"Bad date '{word}': use MMDDYYYY or MMDDYYYY-HHMM")
 
 
 def resolve_users(config) -> set[int]:

@@ -25,10 +25,13 @@ class Intern:
         target: Optional[int],
         users: Optional[Collection[int]] = None,
         cursor: Optional[int] = None,
+        newest: bool = False,
+        before: Optional[int] = None,
     ) -> None:
         """Prepare a collection run. start needs a timezone.
 
-        cursor is the id of the last message an earlier run got to.
+        cursor is the id of the last message an earlier run got to. newest goes
+        backwards, from message id before (default: now) no further than start.
         """
         self.reset()
         self.whisp_cache = []
@@ -37,12 +40,19 @@ class Intern:
         self._start = start
         self._sun = start
         # history() skips the whole millisecond of a datetime cursor.
-        self._cursor = start and start - timedelta(milliseconds=1)
+        self._floor = start and start - timedelta(milliseconds=1)
+        self._newest = newest
+        self._user_group = users
+        self._set_modes(collect_flags, target)
+        if newest:
+            tops = [before, self._end and discord.utils.time_snowflake(self._end)]
+            top = min((top for top in tops if top is not None), default=None)
+            self._cursor = top and discord.Object(top)
+        else:
+            self._cursor = self._floor
         if cursor is not None:
             self._cursor = discord.Object(cursor)
             self._sun = self._cursor.created_at
-        self._user_group = users
-        self._set_modes(collect_flags, target)
 
     def reset(self) -> None:
         self.whisp_cache = None
@@ -53,6 +63,8 @@ class Intern:
         self._start = None
         self._sun = None  # created_at of the last message seen
         self._cursor = None  # where the next page starts
+        self._floor = None  # nothing up to here is collected
+        self._newest = False
         self._count = 0  # matching messages so far
 
         # Optional
@@ -81,7 +93,7 @@ class Intern:
             return True  # pages() stops when the channel runs out
 
         def day() -> bool:
-            return self._sun < self._end
+            return self._newest or self._sun < self._end
 
         slic: dict[str, Callable] = {"k": some, "n": alll, "d": day}
         return slic[ing]
@@ -92,6 +104,8 @@ class Intern:
             raise ValueError(f"Bad flags '{collect_flags}': use m/g/a then k/n/d")
         if sea == "g" and not self._user_group:
             raise ValueError("Flag g needs a [users] table in src/servers.toml")
+        if land != "k" and target:
+            raise ValueError(f"Flag {land} takes no count: use {sea}k")
         if land == "k":
             if target is None or target < 1:
                 raise ValueError("Flag k needs a message count")
@@ -106,8 +120,12 @@ class Intern:
 
     async def ama(self) -> Optional[list[Any]]:
         """Next page of matching messages, or None once the channel runs out."""
+        if self._newest:
+            bounds = {"before": self._cursor, "after": self._floor}
+        else:
+            bounds = {"after": self._cursor}
         history = self._channel.history(
-            limit=200, oldest_first=True, after=self._cursor
+            limit=200, oldest_first=not self._newest, **bounds
         )
         whisps = [whisp async for whisp in history]
         if not whisps:
@@ -252,6 +270,8 @@ async def sweep(
     keep: Callable[[int, int, list[Any]], None],
     ledger: Any = None,
     required: Any = None,
+    newest: bool = False,
+    before: Optional[int] = None,
 ) -> None:
     """Collect from each place in turn, continuing from ledger, if given.
 
@@ -259,13 +279,32 @@ async def sweep(
     Places you can't read are skipped, except for required.
     """
     intern = Intern(user)
+    if newest and flags[1] == "k" and len(places) > 1:
+        if ledger and ledger.count:
+            return  # everything was saved at once, below
+        # The newest of all places together, so none can be kept until the end.
+        best: list[Any] = []
+        for place in places:
+            floor = best[-1].created_at if len(best) == target else start
+            intern.setup(flags, place, floor, target, users, newest=True, before=before)
+            try:
+                best += [whisp async for _, basket in intern.pages() for whisp in basket]
+            except discord.Forbidden:
+                if place is required:
+                    raise
+                print(f"Skipped {place}: no access")
+            best = sorted(best, key=lambda whisp: whisp.id, reverse=True)[:target]
+        if best:
+            keep(places[0].id, best[-1].id, best)
+        return
     count = ledger.count if ledger else 0
     cursors = dict(ledger.cursors) if ledger else {}
     for place in places:
         left = None if target is None else target - count
         if flags[1] == "k" and left < 1:
             break
-        intern.setup(flags, place, start, left, users, cursors.get(place.id))
+        cursor = cursors.get(place.id)
+        intern.setup(flags, place, start, left, users, cursor, newest, before)
         try:
             async for last, basket in intern.pages():
                 count += len(basket)

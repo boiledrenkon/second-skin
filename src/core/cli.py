@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     channels.add_argument("guild", help="server name or id")
 
     note = commands.add_parser("note", help="save messages to scrolls/logs")
-    _add_collection(note, [who + how for who in "mga" for how in "knd"])
+    _add_collection(note, [who + how for who in "mga" for how in "knd"], newest=False)
     note.add_argument(
         "--key",
         type=form_key,
@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     delete = commands.add_parser("delete", help="delete your own messages")
-    _add_collection(delete, ["mk", "mn", "md"])
+    _add_collection(delete, ["mk", "mn", "md"], newest=True)
     delete.add_argument("-y", "--yes", action="store_true", help="don't ask first")
 
     sendto = commands.add_parser("sendto", help="send a message")
@@ -71,13 +71,36 @@ def _add_place(parser: argparse.ArgumentParser) -> Any:
     return place
 
 
-def _add_collection(parser: argparse.ArgumentParser, flags: list[str]) -> None:
+def _add_collection(
+    parser: argparse.ArgumentParser, flags: list[str], newest: bool
+) -> None:
     parser.add_argument("flags", choices=flags, metavar="flags", help=", ".join(flags))
-    parser.add_argument("date", nargs="?", help="start date, MMDDYYYY")
-    parser.add_argument("target", nargs="?", help="message count, for k")
+    parser.add_argument(
+        "when",
+        nargs="*",
+        metavar="date/count",
+        help="optional start, MMDDYYYY or MMDDYYYY-HHMM, then a count for k",
+    )
+    direction = parser.add_mutually_exclusive_group()
+    for name, value in (("newest", True), ("oldest", False)):
+        direction.add_argument(
+            f"--{name}",
+            dest="newest",
+            action="store_const",
+            const=value,
+            default=newest,
+            help=f"{name} first" + (" (default)" if value == newest else ""),
+        )
     _add_place(parser).add_argument(
         "-g", "--guild", help="server name or id; covers every text channel and thread"
     )
+
+
+def _when(args: Any, config: dict) -> tuple[Optional[dt], Optional[int]]:
+    start, numbers = resolve_input(args.when, config)
+    if len(numbers) > 1:
+        raise ValueError(f"Expected one count, got {len(numbers)} numbers")
+    return start, numbers[0] if numbers else None
 
 
 # ------------------------------------------------------------------------------
@@ -145,11 +168,11 @@ async def _guild_places(
 
 async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     if getattr(args, "guild", None):
-        start, _ = resolve_input(args.date, args.target, config)
+        start, _ = _when(args, config)
         return await _guild_places(client, _guild_id(config, args.guild), start)
     channel = await _channel(client, _channel_id(config, args))
     if args.command == "note":
-        start, _ = resolve_input(args.date, args.target, config)
+        start, _ = _when(args, config)
         return await serf.with_threads(client, channel, start)
     return [channel]  # delete and sendto only touch what was named
 
@@ -159,7 +182,7 @@ async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
 # ------------------------------------------------------------------------------
 async def _checked_places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     """_places, but bad dates or flags fail before any request."""
-    start, target = resolve_input(args.date, args.target, config)
+    start, target = _when(args, config)
     Intern(client.user).setup(args.flags, None, start, target, resolve_users(config))
     return await _places(client, config, args)
 
@@ -176,7 +199,7 @@ async def _collect(
 
     Continues from ledger, if given.
     """
-    start, target = resolve_input(args.date, args.target, config)
+    start, target = _when(args, config)
     await serf.sweep(
         client.user,
         places,
@@ -187,6 +210,7 @@ async def _collect(
         keep,
         ledger,
         required=None if args.guild else places[0],
+        newest=args.newest,
     )
 
 
@@ -195,13 +219,15 @@ async def _note(client: discord.Client, config: dict, args: Any) -> None:
     if not places:
         print("No messages found")
         return
-    start, target = resolve_input(args.date, args.target, config)
+    start, target = _when(args, config)
     if args.guild:
         place = f"guild {_guild_id(config, args.guild)}"
     else:
         place = f"channel {_channel_id(config, args)}"
     users = sorted(resolve_users(config)) if args.flags[0] == "g" else None
     run = [client.user.id, args.flags, str(start), target, place, users]
+    if args.newest:
+        run.append("newest")
     folder = chisel.shelf(args.user, places[0], whole_server=bool(args.guild))
     with chisel.Ledger(args.key, run, folder) as ledger:
         await _collect(client, config, args, places, ledger.add, ledger)
@@ -229,7 +255,7 @@ def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
     try:
         answer = input(
             f"\nDelete {len(whisps)} messages from {places}, "
-            f"{first:%Y-%m-%d} to {last:%Y-%m-%d}? [y/N] "
+            f"{first:%Y-%m-%d %H:%M} to {last:%Y-%m-%d %H:%M}? [y/N] "
         )
     except EOFError:
         return False

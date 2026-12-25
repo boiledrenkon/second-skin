@@ -10,6 +10,13 @@ def join(parts):
     return [whisp for part in parts for whisp in part]
 
 
+def in_order(whisps):
+    """Oldest first. Maps are sorted by their keys when written."""
+    if isinstance(whisps, dict):
+        return whisps
+    return sorted(whisps, key=lambda whisp: whisp["message_id"])
+
+
 def simple_array(whisp_cache):
     return [
         {

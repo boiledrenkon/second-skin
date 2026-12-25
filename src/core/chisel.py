@@ -6,7 +6,7 @@ from hashlib import sha256
 from secrets import token_hex
 from typing import Any, Iterator, Optional
 
-from src.core.stone import form, join
+from src.core.stone import form, in_order, join
 from src.util import BASE_DIR, gend, resolve_key
 
 # kind -> (filename suffix, extension); each kind gets its own scrolls/ folder.
@@ -151,7 +151,7 @@ class Ledger:
             next(entries)  # header
             for _, page in entries:
                 channels.setdefault(page["channel"], []).append(page["forms"][spec])
-            tons = join([part for parts in channels.values() for part in parts])
+            tons = join([in_order(join(parts)) for parts in channels.values()])
             path = os.path.join(_folder("logs"), name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             # An earlier export of this run stays intact until this one is whole.
