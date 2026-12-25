@@ -29,12 +29,14 @@ Then fill in `src/tokens.toml` and `src/config.toml` (see
   channel, prefixed with `¡` (inverted exclamation mark).
 - `./cli <username> <command>` runs one command from the terminal, with Discord
   closed.
+- An AI agent opened in this folder runs `./cli` for you (see [Agents](#agents)).
 
 `<username>` is a key under `[tokens]` in `src/tokens.toml`.
 
 - **Collection (`note`)** — scrape messages and write them to disk as JSON.
 - **Deletion (`delete`)** — scrape your matching messages and delete them one by
   one.
+- **Search (`search`)** — find messages by their words, to read, save or delete.
 
 The code is in `src/core`. Dependencies are in `pyproject.toml`, with exact versions
 in `uv.lock`.
@@ -70,6 +72,7 @@ pal = 123456789012345678
 ## Which messages
 
 `note` and `delete` take the same `<who>` and `<how>` in the terminal and in Discord.
+`search`, in the terminal only, takes them too.
 
 First **whose**, `<who>`:
 
@@ -127,7 +130,9 @@ for `--format`. `<where>` is one of:
 | `-c <id>` | a channel, thread or DM |
 | `-g <server>` | a whole server, by its name in `config.toml` or its id, including its threads and forum posts (not for `sendto`) |
 
-`delete` starts from your newest message and `note` from the oldest; `--oldest` and
+Ids work without an entry in `config.toml`. `servers`, `channels` and `dms` list them.
+
+`delete` and `search` start from the newest message and `note` from the oldest; `--oldest` and
 `--newest` change that. Exports are in date order either way.
 
 `delete` skips messages Discord won't delete, such as those in archived threads.
