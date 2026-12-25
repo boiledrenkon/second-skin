@@ -4,15 +4,15 @@ import os
 import re
 from hashlib import sha256
 from secrets import token_hex
-from typing import Any, Iterator, Optional
+from typing import Any, Collection, Iterator, Optional
 
-from src.core.stone import form, in_order, join
-from src.util import BASE_DIR, gend, resolve_key
+from src.core.stone import FORMATS, carve, form
+from src.util import BASE_DIR, gend
 
 # kind -> (filename suffix, extension); each kind gets its own scrolls/ folder.
 MODES = {
     "summaries": ("", "json"),
-    "logs": ("-{form_id}", "json"),
+    "logs": ("-{spec}", "json"),
     "publish": ("-full", "txt"),
 }
 
@@ -23,14 +23,14 @@ def _folder(kind) -> str:
     return nj
 
 
-def _name(form_id, kind) -> str:
+def _name(kind, spec="") -> str:
     suffix, extension = MODES[kind]
     # Not random(): discord.py-self reseeds it with a constant, so names repeat.
-    return f"{gend()}{suffix.format(form_id=form_id)}-{token_hex(8)}.{extension}"
+    return f"{gend()}{suffix.format(spec=spec)}-{token_hex(8)}.{extension}"
 
 
-def writer(tons, form_id, kind="logs") -> str:
-    path = os.path.join(_folder(kind), _name(form_id, kind))
+def writer(tons, kind) -> str:
+    path = os.path.join(_folder(kind), _name(kind))
     with open(path, "a") as f:
         f.write(tons)
     return path
@@ -68,28 +68,30 @@ class Ledger:
     progress file is removed only if the collection finished.
     """
 
-    def __init__(self, key: int, run: list[Any], folder: str) -> None:
-        """run identifies the collection: equal runs resume each other.
+    def __init__(self, formats: Collection[str], run: list[Any], folder: str) -> None:
+        """Exports one file per format, from FORMATS.
+
+        run identifies the collection: equal runs resume each other.
 
         folder is where in scrolls/logs a new run exports to, from shelf().
         """
-        self._specs = resolve_key(key)
-        if not self._specs:
-            raise ValueError(f"Bad editor key '{key}': use 1-15")
+        # In a fixed order, so that naming them in another one still resumes.
+        specs = [spec for spec in FORMATS if spec in formats]
+        self._full = any(spec.startswith("full") for spec in specs)
         self.count = 0
         self.cursors: dict[int, int] = {}  # channel id -> last message read
 
-        digest = sha256(json.dumps([key, *run]).encode()).hexdigest()[:16]
+        digest = sha256(json.dumps([specs, *run]).encode()).hexdigest()[:16]
         self._folder = folder
         self._path = os.path.join(_folder("partial"), f"{digest}.jsonl")
         self._file = open(self._path, "a+b")
         try:
-            self._load()
+            self._load(specs)
         except BaseException:
             self._file.close()
             raise
 
-    def _load(self) -> None:
+    def _load(self, specs: list[str]) -> None:
         try:
             fcntl.flock(self._file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -106,8 +108,7 @@ class Ledger:
         self._file.truncate(end)
         if self._names is None:
             self._names = {
-                str(spec): os.path.join(self._folder, _name(spec, "logs"))
-                for spec in self._specs
+                spec: os.path.join(self._folder, _name("logs", spec)) for spec in specs
             }
             self._append(self._names)
         if self.cursors:
@@ -135,28 +136,32 @@ class Ledger:
                 "channel": channel,
                 "cursor": cursor,
                 "count": len(whisps),
-                "forms": {spec: form(spec, whisps) for spec in self._specs},
+                "whisps": [carve(whisp, self._full) for whisp in whisps],
             }
         )
         self.count += len(whisps)
         self.cursors[channel] = cursor
 
     def _export(self) -> list[str]:
-        """Write everything saved so far, once per format; return the paths."""
+        """Write everything saved so far, oldest first; return the paths."""
+        # A resumed server run revisits channels; keep each one together.
+        channels: dict[int, list] = {}
+        entries = self._entries()
+        next(entries)  # header
+        for _, page in entries:
+            channels.setdefault(page["channel"], []).extend(page["whisps"])
+        tons = [
+            whisp
+            for whisps in channels.values()
+            for whisp in sorted(whisps, key=lambda whisp: whisp["message_id"])
+        ]
         paths = []
         for spec, name in self._names.items():
-            # A resumed server run revisits channels; keep each one together.
-            channels: dict[int, list] = {}
-            entries = self._entries()
-            next(entries)  # header
-            for _, page in entries:
-                channels.setdefault(page["channel"], []).append(page["forms"][spec])
-            tons = join([in_order(join(parts)) for parts in channels.values()])
             path = os.path.join(_folder("logs"), name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             # An earlier export of this run stays intact until this one is whole.
             with open(f"{path}.tmp", "w") as f:
-                json.dump(tons, f, indent=2, sort_keys=True)
+                json.dump(form(spec, tons), f, indent=2, sort_keys=True)
             os.replace(f"{path}.tmp", path)
             paths.append(path)
         return paths

@@ -7,17 +7,20 @@ import argparse
 import asyncio
 import sys
 from datetime import datetime as dt, tzinfo
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 import discord
 
 from src.core import chisel, serf
 from src.core.serf import Intern
+from src.core.stone import FORMATS
 from src.util import (
+    HOW,
+    WHO,
+    Query,
+    resolve_query,
     open_toml,
-    resolve_input,
     resolve_user_token,
-    resolve_users,
     resolve_zone,
 )
 
@@ -28,13 +31,6 @@ FORUM_CHANNEL_TYPES = (15, 16)  # forum, media; these only hold threads
 # ------------------------------------------------------------------------------
 # ARGUMENTS                                                                    |
 # ------------------------------------------------------------------------------
-def form_key(value: str) -> int:
-    key = int(value)
-    if not 1 <= key <= 15:
-        raise argparse.ArgumentTypeError("must be 1-15")
-    return key
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cli")
     parser.add_argument("user", help="account name from src/tokens.toml")
@@ -46,16 +42,18 @@ def build_parser() -> argparse.ArgumentParser:
     channels.add_argument("guild", help="server name or id")
 
     note = commands.add_parser("note", help="save messages to scrolls/logs")
-    _add_collection(note, [who + how for who in "mga" for how in "knd"], newest=False)
+    _add_collection(note, WHO, newest=False)
     note.add_argument(
-        "--key",
-        type=form_key,
-        default=1,
-        help="editor key: 1 list, 2 full list, 4 map, 8 full map; add to combine",
+        "--format",
+        nargs="+",
+        choices=FORMATS,
+        default=["list"],
+        metavar="FORMAT",
+        help=f"one or more of {', '.join(FORMATS)} (default: list); one file each",
     )
 
     delete = commands.add_parser("delete", help="delete your own messages")
-    _add_collection(delete, ["mk", "mn", "md"], newest=True)
+    _add_collection(delete, ("me",), newest=True)
     delete.add_argument("-y", "--yes", action="store_true", help="don't ask first")
 
     sendto = commands.add_parser("sendto", help="send a message")
@@ -72,14 +70,19 @@ def _add_place(parser: argparse.ArgumentParser) -> Any:
 
 
 def _add_collection(
-    parser: argparse.ArgumentParser, flags: list[str], newest: bool
+    parser: argparse.ArgumentParser, who: tuple[str, ...], newest: bool
 ) -> None:
-    parser.add_argument("flags", choices=flags, metavar="flags", help=", ".join(flags))
+    parser.add_argument("who", choices=who, help="whose messages")
+    parser.add_argument(
+        "how",
+        choices=HOW,
+        help="num: this many; now: everything up to now; date: a day or range",
+    )
     parser.add_argument(
         "when",
         nargs="*",
-        metavar="date/count",
-        help="optional start, MMDDYYYY or MMDDYYYY-HHMM, then a count for k",
+        help="num COUNT [FROM [TO]], now [FROM], date FROM [TO]; "
+        "dates are MMDDYYYY or MMDDYYYY-HHMM",
     )
     direction = parser.add_mutually_exclusive_group()
     for name, value in (("newest", True), ("oldest", False)):
@@ -94,13 +97,6 @@ def _add_collection(
     _add_place(parser).add_argument(
         "-g", "--guild", help="server name or id; covers every text channel and thread"
     )
-
-
-def _when(args: Any, config: dict) -> tuple[Optional[dt], Optional[int]]:
-    start, numbers = resolve_input(args.when, config)
-    if len(numbers) > 1:
-        raise ValueError(f"Expected one count, got {len(numbers)} numbers")
-    return start, numbers[0] if numbers else None
 
 
 # ------------------------------------------------------------------------------
@@ -166,78 +162,45 @@ async def _guild_places(
     return places
 
 
-async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
+async def _places(
+    client: discord.Client, config: dict, args: Any, query: Optional[Query] = None
+) -> list[Any]:
     if getattr(args, "guild", None):
-        start, _ = _when(args, config)
-        return await _guild_places(client, _guild_id(config, args.guild), start)
+        return await _guild_places(client, _guild_id(config, args.guild), query.start)
     channel = await _channel(client, _channel_id(config, args))
     if args.command == "note":
-        start, _ = _when(args, config)
-        return await serf.with_threads(client, channel, start)
+        return await serf.with_threads(client, channel, query.start)
     return [channel]  # delete and sendto only touch what was named
 
 
 # ------------------------------------------------------------------------------
 # COMMANDS                                                                     |
 # ------------------------------------------------------------------------------
-async def _checked_places(client: discord.Client, config: dict, args: Any) -> list[Any]:
-    """_places, but bad dates or flags fail before any request."""
-    start, target = _when(args, config)
-    Intern(client.user).setup(args.flags, None, start, target, resolve_users(config))
-    return await _places(client, config, args)
-
-
-async def _collect(
-    client: discord.Client,
-    config: dict,
-    args: Any,
-    places: list[Any],
-    keep: Callable[[int, int, list[Any]], None],
-    ledger: Optional[chisel.Ledger] = None,
-) -> None:
-    """Pass each page to keep(channel id, last message id, matching messages).
-
-    Continues from ledger, if given.
-    """
-    start, target = _when(args, config)
-    await serf.sweep(
-        client.user,
-        places,
-        args.flags,
-        start,
-        target,
-        resolve_users(config),
-        keep,
-        ledger,
-        required=None if args.guild else places[0],
-        newest=args.newest,
-    )
-
-
-async def _note(client: discord.Client, config: dict, args: Any) -> None:
-    places = await _checked_places(client, config, args)
+async def _note(client: discord.Client, config: dict, args: Any, query: Query) -> None:
+    places = await _places(client, config, args, query)
     if not places:
         print("No messages found")
         return
-    start, target = _when(args, config)
     if args.guild:
         place = f"guild {_guild_id(config, args.guild)}"
     else:
         place = f"channel {_channel_id(config, args)}"
-    users = sorted(resolve_users(config)) if args.flags[0] == "g" else None
-    run = [client.user.id, args.flags, str(start), target, place, users]
-    if args.newest:
-        run.append("newest")
+    run = [client.user.id, place, *map(str, query)]
     folder = chisel.shelf(args.user, places[0], whole_server=bool(args.guild))
-    with chisel.Ledger(args.key, run, folder) as ledger:
-        await _collect(client, config, args, places, ledger.add, ledger)
+    with chisel.Ledger(args.format, run, folder) as ledger:
+        required = None if args.guild else places[0]
+        await serf.sweep(client.user, places, query, ledger.add, ledger, required)
 
 
-async def _delete(client: discord.Client, config: dict, args: Any) -> None:
+async def _delete(client: discord.Client, config: dict, args: Any, query: Query) -> None:
     whisps: list[Any] = []
-    places = await _checked_places(client, config, args)
-    await _collect(
-        client, config, args, places, lambda _, __, basket: whisps.extend(basket)
+    places = await _places(client, config, args, query)
+    await serf.sweep(
+        client.user,
+        places,
+        query,
+        lambda _, __, basket: whisps.extend(basket),
+        required=None if args.guild else places[0],
     )
     if not whisps:
         print("No messages found")
@@ -263,7 +226,10 @@ def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
 
 
 async def run(args: argparse.Namespace) -> None:
-    config = open_toml("servers")
+    config = open_toml("config")
+    query = None
+    if args.command in ("note", "delete"):  # bad input fails before any request
+        query = resolve_query([args.who, args.how, *args.when], config, args.newest)
     token = resolve_user_token(args.user)
     client = discord.Client()
     try:
@@ -275,9 +241,9 @@ async def run(args: argparse.Namespace) -> None:
             for channel in await _guild_channels(client, guild_id):
                 print(f"{channel.id}\t{channel}")
         elif args.command == "note":
-            await _note(client, config, args)
+            await _note(client, config, args, query)
         elif args.command == "delete":
-            await _delete(client, config, args)
+            await _delete(client, config, args, query)
         elif args.command == "sendto":
             channel = (await _places(client, config, args))[0]
             await channel.send(" ".join(args.message))

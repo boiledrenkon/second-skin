@@ -83,16 +83,20 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             await self.settle()
 
     async def test_delete_uses_its_arguments(self):
-        await self.say("¡delete mk 01212024 5")
+        await self.say("¡delete me num 5 01212024")
         self.assertEqual(len(self.deleted), 5)
 
     async def test_delet_without_a_date_deletes_nothing(self):
         for line, answer in (
-            ("¡delete", "Usage: ¡delete <m|g|a>"), ("¡delet", "Usage: ¡delet <m|g|a>"),
-            ("¡delete mn", "Flag n needs a date"), ("¡delete md", "Flag d needs a date"),
-            ("¡delete mk", "Flag k needs a message count"), ("¡delete 5", "Bad flags '5'"),
-            ("¡delete mk 1212024", "Bad date '1212024'"), ("¡delete mk 5 6", "Too many numbers"),
-            ("¡delete mn 01212024 5", "Flag n takes no count"), ("¡note", "Usage: ¡note <m|g|a>"),
+            ("¡delete", "Usage: ¡delete <me|users|everyone>"), ("¡delet", "Usage: ¡delet <me|users|everyone>"),
+            ("¡delete me now", "now needs a date"), ("¡delete me date", "date needs a date"),
+            ("¡delete me num", "num needs a count"), ("¡delete mk 5", "Expected me, users or everyone"),
+            ("¡delete me", "Expected num, now or date"), ("¡delete me 5", "Expected num, now or date"),
+            ("¡delete me num 1212024", "num needs a count"), ("¡delete me num 5 6", "Bad date '6'"),
+            ("¡delete me now 01212024 01222024", "use date for a range"),
+            ("¡delete me date 01222024 01212024", "ends before it starts"),
+            ("¡note", "Usage: ¡note <me|users|everyone>"),
+            ("¡note everyone list", "Expected num, now or date"),
         ):
             with self.subTest(line):
                 self.assertIn(answer, await self.reply(line))
@@ -100,24 +104,24 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_newest_spares_the_command_itself(self):
         mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
-        command = self.message("¡delete mk 2")
+        command = self.message("¡delete me num 2")
         self.history.append(message(START + timedelta(days=30), ME, DM))
         self.assertEqual(int(self.history[-1]["id"]), command.id)
-        await self.say("¡delete mk 2")
+        await self.say("¡delete me num 2")
         self.assertEqual(self.deleted, mine[:-3:-1])
         self.deleted.clear()
-        await self.say("¡delete mk 2 oldest")
+        await self.say("¡delete me num 2 oldest")
         self.assertEqual(self.deleted, mine[:2])
 
-    async def test_note_newest_with_a_key(self):
-        await self.say("¡note ak 3 2 newest")
+    async def test_note_newest_with_a_format(self):
+        await self.say("¡note everyone num 3 full-list newest")
         [path] = self.logs.rglob("*.json")
-        self.assertIn("-2-", path.name)
+        self.assertIn("-full-list-", path.name)
         self.assertEqual([m["message_id"] for m in json.loads(path.read_text())],
                          [int(m["id"]) for m in self.history[-3:]])
 
-    async def test_note_writes_each_editor_key(self):
-        await self.say("¡note ad 01212024 0 5")
+    async def test_note_writes_each_format(self):
+        await self.say("¡note everyone date 01212024 list map")
         self.assertEqual(len(list(self.logs.rglob("*.json"))), 2)
 
     async def test_note_resumes(self):
@@ -131,9 +135,9 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             return await fetch(*args, **kwargs)
 
         with mock.patch.object(self.state.http, "logs_from", flaky):
-            await self.say("¡note ak 01212024 250")
+            await self.say("¡note everyone num 250 01212024")
             self.assertEqual(len(self.errors), 1)
-            await self.say("¡note ak 01212024 250")
+            await self.say("¡note everyone num 250 01212024")
         [path] = self.logs.rglob("*.json")
         self.assertEqual(path.parent, self.logs / "me" / "DMs" / "u2")
         ids = [m["message_id"] for m in json.loads(path.read_text())]
@@ -149,7 +153,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         found = {"threads": [fake._thread(THREAD)], "has_more": False}
         self.history = [message(START, PAL, GENERAL)]
         with mock.patch.object(self.state.http, "request", mock.AsyncMock(return_value=found)):
-            await self.say("¡note an 01212024 0 2")
+            await self.say("¡note everyone now 01212024 full-list")
         self.assertEqual(self.errors, [])
         [path] = self.logs.rglob("*.json")
         self.assertEqual(path.parent, self.logs / "me" / "Home" / "general")
@@ -183,7 +187,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_set_server_then_channel(self):
         guild = self.home("general", "news", "12")
-        for where in ("home", "my home", "My Home", GUILD):  # home is in servers.toml
+        for where in ("home", "my home", "My Home", GUILD):  # home is in config.toml
             with self.subTest(where):
                 self.bot.server = None
                 self.assertEqual(await self.reply(f"¡set_server {where}"),
@@ -252,12 +256,12 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_server_without_a_channel_does_nothing(self):
         self.home("general")
         await self.reply("¡set_server home")
-        for line in ("¡delete mn 01212024", "¡delet mn 01212024", "¡note an 01212024", "¡sendto hi"):
+        for line in ("¡delete me now 01212024", "¡delet me now 01212024", "¡note everyone now 01212024", "¡sendto hi"):
             with self.subTest(line):
                 self.assertEqual(await self.reply(line), "Connected to My Home, no channel set")
         self.assertEqual((self.deleted, list(self.logs.rglob("*.json"))), ([], []))
         await self.reply("¡reset_connection")
-        await self.say("¡delete mk 01212024 5")  # not connected: where it's typed
+        await self.say("¡delete me num 5 01212024")  # not connected: where it's typed
         self.assertEqual(len(self.deleted), 5)
 
     async def test_repeat_stops(self):

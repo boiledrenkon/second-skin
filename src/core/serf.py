@@ -4,6 +4,8 @@ from typing import Any, AsyncIterator, Callable, Collection, Optional
 
 import discord
 
+from src.util import Query
+
 HISTORY_PAUSE = 0.25
 DELETE_PAUSE = 2
 THREAD_ARCHIVED = 50083  # Discord error code
@@ -19,33 +21,26 @@ class Intern:
 
     def setup(
         self,
-        collect_flags: str,
+        query: Query,
         channel: Any,
-        start: Optional[dt],
-        target: Optional[int],
-        users: Optional[Collection[int]] = None,
         cursor: Optional[int] = None,
-        newest: bool = False,
         before: Optional[int] = None,
     ) -> None:
-        """Prepare a collection run. start needs a timezone.
+        """Prepare a collection run.
 
-        cursor is the id of the last message an earlier run got to. newest goes
-        backwards, from message id before (default: now) no further than start.
+        cursor is the id of the last message an earlier run got to. Going from the
+        newest, before is the message id to start below (default: now).
         """
         self.reset()
         self.whisp_cache = []
 
+        self._query = query
         self._channel = channel
-        self._start = start
-        self._sun = start
+        self._sun = query.start
         # history() skips the whole millisecond of a datetime cursor.
-        self._floor = start and start - timedelta(milliseconds=1)
-        self._newest = newest
-        self._user_group = users
-        self._set_modes(collect_flags, target)
-        if newest:
-            tops = [before, self._end and discord.utils.time_snowflake(self._end)]
+        self._floor = query.start and query.start - timedelta(milliseconds=1)
+        if query.newest:
+            tops = [before, query.end and discord.utils.time_snowflake(query.end)]
             top = min((top for top in tops if top is not None), default=None)
             self._cursor = top and discord.Object(top)
         else:
@@ -57,99 +52,54 @@ class Intern:
     def reset(self) -> None:
         self.whisp_cache = None
 
+        self._query: Optional[Query] = None
         self._channel = None
-        self._ama_cb = None
-        self._reap_cb = None
-        self._start = None
         self._sun = None  # created_at of the last message seen
         self._cursor = None  # where the next page starts
         self._floor = None  # nothing up to here is collected
-        self._newest = False
         self._count = 0  # matching messages so far
 
-        # Optional
-        self._user_group = None  # user ids, for g
-        self._target = None  # message count, only set for k
-        self._end = None  # end of the day, only set for d
-
-    def _how_to_div(self, ing: str) -> Callable:
-        def the_user(whisp) -> bool:
+    def _wanted(self, whisp: Any) -> bool:
+        query = self._query
+        if query.end is not None and whisp.created_at >= query.end:
+            return False
+        if query.who == "me":
             return whisp.author == self._user
+        return query.who == "everyone" or whisp.author.id in query.users
 
-        def a_user(whisp) -> bool:
-            return whisp.author.id in self._user_group
-
-        def any_user(_) -> bool:
-            return True
-
-        breath: dict[str, Callable] = {"m": the_user, "g": a_user, "a": any_user}
-        return breath[ing]
-
-    def _how_to_reap(self, ing: str) -> Callable:
-        def some() -> bool:
-            return self._count < self._target
-
-        def alll() -> bool:
-            return True  # pages() stops when the channel runs out
-
-        def day() -> bool:
-            return self._newest or self._sun < self._end
-
-        slic: dict[str, Callable] = {"k": some, "n": alll, "d": day}
-        return slic[ing]
-
-    def _set_modes(self, collect_flags: str, target: Optional[int]) -> None:
-        sea, land = collect_flags[:1], collect_flags[1:]
-        if sea not in ("m", "g", "a") or land not in ("k", "n", "d"):
-            raise ValueError(f"Bad flags '{collect_flags}': use m/g/a then k/n/d")
-        if sea == "g" and not self._user_group:
-            raise ValueError("Flag g needs a [users] table in src/servers.toml")
-        if land != "k" and target:
-            raise ValueError(f"Flag {land} takes no count: use {sea}k")
-        if land == "k":
-            if target is None or target < 1:
-                raise ValueError("Flag k needs a message count")
-            self._target = target
-        if land == "d":
-            if self._start is None:
-                raise ValueError("Flag d needs a date")
-            # Midnight to midnight, even if the clocks change in between.
-            self._end = self._start + timedelta(days=1)
-        self._ama_cb = self._how_to_div(sea)
-        self._reap_cb = self._how_to_reap(land)
+    def _more(self) -> bool:
+        """Whether to read on; pages() also stops when the channel runs out."""
+        query = self._query
+        if query.count is not None and self._count >= query.count:
+            return False
+        return query.newest or query.end is None or self._sun < query.end
 
     async def ama(self) -> Optional[list[Any]]:
         """Next page of matching messages, or None once the channel runs out."""
-        if self._newest:
+        newest = self._query.newest
+        if newest:
             bounds = {"before": self._cursor, "after": self._floor}
         else:
             bounds = {"after": self._cursor}
-        history = self._channel.history(
-            limit=200, oldest_first=not self._newest, **bounds
-        )
+        history = self._channel.history(limit=200, oldest_first=not newest, **bounds)
         whisps = [whisp async for whisp in history]
         if not whisps:
             return None
         self._cursor = whisps[-1]
         self._sun = whisps[-1].created_at
-        basket = [
-            whisp
-            for whisp in whisps
-            if self._ama_cb(whisp)
-            and (self._end is None or whisp.created_at < self._end)
-        ]
+        basket = [whisp for whisp in whisps if self._wanted(whisp)]
         await asyncio.sleep(HISTORY_PAUSE)
         return basket
 
     async def pages(self) -> AsyncIterator[tuple[int, list[Any]]]:
         """Yield (id of the last message read, matching messages) per page."""
-        while self._reap_cb():
+        while self._more():
             basket = await self.ama()
             if basket is None:
                 break
-            if self._target is not None:
+            if self._query.count is not None:
                 # Pages overshoot, and shred() deletes whatever is in here.
-                del basket[self._target - self._count :]
+                del basket[self._query.count - self._count :]
             self._count += len(basket)
             print(f"\nCollecting from: {self._sun}")
             print(f"Basket size: {self._count}")
@@ -200,7 +150,7 @@ class Intern:
 
 
 def server_lines(guilds: Collection[Any], config: dict) -> list[str]:
-    """Servers as "id, name", plus any name they have in servers.toml."""
+    """Servers as "id, name", plus any name they have in config.toml."""
     names = {int(s["id"]): name for name, s in config.get("servers", {}).items()}
     return [
         f"{guild.id}\t{guild.name}" + (f"\t({names[guild.id]})" if guild.id in names else "")
@@ -263,14 +213,10 @@ async def with_threads(
 async def sweep(
     user: Any,
     places: list[Any],
-    flags: str,
-    start: Optional[dt],
-    target: Optional[int],
-    users: Collection[int],
+    query: Query,
     keep: Callable[[int, int, list[Any]], None],
     ledger: Any = None,
     required: Any = None,
-    newest: bool = False,
     before: Optional[int] = None,
 ) -> None:
     """Collect from each place in turn, continuing from ledger, if given.
@@ -279,32 +225,31 @@ async def sweep(
     Places you can't read are skipped, except for required.
     """
     intern = Intern(user)
-    if newest and flags[1] == "k" and len(places) > 1:
+    if query.newest and query.count is not None and len(places) > 1:
         if ledger and ledger.count:
             return  # everything was saved at once, below
         # The newest of all places together, so none can be kept until the end.
         best: list[Any] = []
         for place in places:
-            floor = best[-1].created_at if len(best) == target else start
-            intern.setup(flags, place, floor, target, users, newest=True, before=before)
+            floor = best[-1].created_at if len(best) == query.count else query.start
+            intern.setup(query._replace(start=floor), place, before=before)
             try:
                 best += [whisp async for _, basket in intern.pages() for whisp in basket]
             except discord.Forbidden:
                 if place is required:
                     raise
                 print(f"Skipped {place}: no access")
-            best = sorted(best, key=lambda whisp: whisp.id, reverse=True)[:target]
+            best = sorted(best, key=lambda whisp: whisp.id, reverse=True)[: query.count]
         if best:
             keep(places[0].id, best[-1].id, best)
         return
     count = ledger.count if ledger else 0
     cursors = dict(ledger.cursors) if ledger else {}
     for place in places:
-        left = None if target is None else target - count
-        if flags[1] == "k" and left < 1:
+        left = None if query.count is None else query.count - count
+        if left is not None and left < 1:
             break
-        cursor = cursors.get(place.id)
-        intern.setup(flags, place, start, left, users, cursor, newest, before)
+        intern.setup(query._replace(count=left), place, cursors.get(place.id), before)
         try:
             async for last, basket in intern.pages():
                 count += len(basket)

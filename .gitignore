@@ -35,7 +35,8 @@ htmlcov/
 # --- project-specific ---
 # Discord account tokens — secrets, never commit
 src/tokens.toml
-# Server, channel and user ids
+# Server, channel and user ids (servers.toml is its old name)
+src/config.toml
 src/servers.toml
 # Scraped message exports
 newsdumps/

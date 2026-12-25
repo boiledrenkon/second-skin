@@ -47,12 +47,12 @@ def diary(desires) -> None:
         sort_keys=True,
         default=str
     )
-    writer(inactions, "", "summaries")
+    writer(inactions, "summaries")
 
 
 def publish(desires) -> None:
     metangels = "\n\n".join(text for text in desires if text)
-    writer(metangels.strip(), "", "publish")
+    writer(metangels.strip(), "publish")
 #-------------------------------------------------------------------------------
 # 
 #-------------------------------------------------------------------------------

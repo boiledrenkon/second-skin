@@ -1,7 +1,6 @@
 import argparse
 import logging
 import sys
-from datetime import datetime as dt
 from functools import partial
 from typing import Any, Optional, Sequence
 
@@ -9,11 +8,15 @@ import discord
 from discord.ext import commands
 
 from src.core import chisel, serf
-from src.util import open_toml, resolve_input, resolve_user_token, resolve_users
+from src.core.stone import FORMATS
+from src.util import Query, open_toml, resolve_query, resolve_user_token
 
 MAX_GATEWAY_MESSAGE = 256 * 1024 * 1024  # bytes
 MAX_CHAT_MESSAGE = 2000  # characters
-USAGE = "<m|g|a><k|n|d> [MMDDYYYY[-HHMM]] [count] [newest|oldest]"
+USAGE = (
+    "<me|users|everyone> <num COUNT [FROM [TO]] | now [FROM] | date FROM [TO]>"
+    " [newest|oldest]"
+)
 
 
 def location(server: dict) -> str:
@@ -61,7 +64,7 @@ class MessageCollector(commands.Bot):
     # LIFECYCLE / EVENTS
     # ------------------------------------------------------------------
     def init_state(self) -> None:
-        self.config = open_toml("servers")
+        self.config = open_toml("config")
         self.server = None
 
     async def on_ready(self) -> None:
@@ -78,7 +81,7 @@ class Core(commands.Cog):
     # ------------------------------------------------------------------
     @commands.command()
     async def reset_cfg(self, ctx: commands.Context) -> None:
-        self.bot.config = open_toml("servers")
+        self.bot.config = open_toml("config")
 
     # ------------------------------------------------------------------
     # CHANNEL / SERVER CONNECTION
@@ -116,7 +119,7 @@ class Core(commands.Cog):
             await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
 
     def _find_server(self, where: str) -> Optional[discord.Guild]:
-        """A server by its name in servers.toml, its name in Discord, or its id."""
+        """A server by its name in config.toml, its name in Discord, or its id."""
         entry = self.bot.config.get("servers", {}).get(where)
         if entry:
             return self.bot.get_guild(int(entry["id"]))
@@ -206,92 +209,65 @@ class Core(commands.Cog):
         return channel
 
     async def _read(
-        self, ctx: commands.Context, flags: str, words: tuple[str, ...], newest: bool
-    ) -> Optional[tuple[Any, Optional[dt], list[int], bool]]:
-        """(channel, start, numbers, newest) from a command's arguments.
+        self, ctx: commands.Context, words: tuple[str, ...], newest: bool
+    ) -> Optional[tuple[Any, Query]]:
+        """The channel and messages a command is for.
 
-        None, after saying what's wrong, if they can't be used.
+        None, after saying what's wrong, if its arguments can't be used.
         """
         channel = await self._target_channel(ctx)
         if channel is None:
             return None
-        if not flags:
-            await ctx.send(f"Usage: ¡{ctx.invoked_with} {USAGE}")
+        if not words:
+            extra = f" [{'|'.join(FORMATS)} ...]" if ctx.command is self.note else ""
+            await ctx.send(f"Usage: ¡{ctx.invoked_with} {USAGE}{extra}")
             return None
         for word in words:
             if word in ("newest", "oldest"):
                 newest = word == "newest"
         words = tuple(word for word in words if word not in ("newest", "oldest"))
         try:
-            start, numbers = resolve_input(words, self.bot.config)
-            serf.Intern(self.bot.user).setup(
-                flags,
-                channel,
-                start,
-                numbers[0] if numbers else None,
-                resolve_users(self.bot.config),
-            )
+            return channel, resolve_query(words, self.bot.config, newest)
         except ValueError as e:
             await ctx.send(str(e))
             return None
-        return channel, start, numbers, newest
 
     @commands.command(aliases=["nott"])
-    async def note(self, ctx: commands.Context, flags: str = "", *words: str) -> None:
-        read = await self._read(ctx, flags, words, newest=False)
+    async def note(self, ctx: commands.Context, *words: str) -> None:
+        formats = [word for word in words if word in FORMATS] or ["list"]
+        words = tuple(word for word in words if word not in FORMATS)
+        read = await self._read(ctx, words, newest=False)
         if read is None:
             return
-        channel, start, numbers, newest = read
-        count = (numbers[0] if numbers else 0) or None
-        form_key = numbers[1] if len(numbers) > 1 else 1
-        users = resolve_users(self.bot.config)
-        listed = sorted(users) if flags[0] == "g" else None
-        place = f"channel {channel.id}"
-        run = [self.bot.user.id, flags, str(start), count, place, listed]
-        if newest:
-            run.append("newest")
-        places = await serf.with_threads(self.bot, channel, start)
+        channel, query = read
+        run = [self.bot.user.id, f"channel {channel.id}", *map(str, query)]
+        places = await serf.with_threads(self.bot, channel, query.start)
         folder = chisel.shelf(self.bot.account, channel)
-        with chisel.Ledger(form_key, run, folder) as ledger:
+        with chisel.Ledger(formats, run, folder) as ledger:
             await serf.sweep(
                 self.bot.user,
                 places,
-                flags,
-                start,
-                count,
-                users,
+                query,
                 ledger.add,
                 ledger,
                 required=channel,
-                newest=newest,
                 before=ctx.message.id,
             )
 
     @commands.command(aliases=["delet"])
-    async def delete(self, ctx: commands.Context, flags: str = "", *words: str) -> None:
-        read = await self._read(ctx, flags, words, newest=True)
+    async def delete(self, ctx: commands.Context, *words: str) -> None:
+        read = await self._read(ctx, words, newest=True)
         if read is None:
             return
-        channel, start, numbers, newest = read
-        if len(numbers) > 1:
-            await ctx.send("Too many numbers: expected one count")
-            return
-        if flags[1] == "n" and start is None:
+        channel, query = read
+        if query.count is None and query.start is None:
             # Nothing here asks first, unlike ./cli.
-            await ctx.send("Flag n needs a date")
+            await ctx.send("now needs a date to delete from")
             return
         # Its own Intern: a second command would otherwise redirect this one.
         intern = serf.Intern(self.bot.user)
-        intern.setup(
-            flags,
-            channel,
-            start,
-            numbers[0] if numbers else None,
-            resolve_users(self.bot.config),
-            newest=newest,
-            # So that the newest message isn't the command itself.
-            before=ctx.message.id,
-        )
+        # before, so that the newest message isn't the command itself.
+        intern.setup(query, channel, before=ctx.message.id)
         await intern.reap()
         await intern.shred()
 
@@ -309,6 +285,7 @@ def main() -> None:
 
     try:
         token = resolve_user_token(args.user)
+        open_toml("config")  # if it's missing, say so before connecting
         extras = []
         if args.experimental:
             # Imported here so the core bot runs without the AI dependencies.

@@ -54,7 +54,11 @@ else
     "$uv" sync --locked
 fi
 
-for config in tokens servers; do
+if [ -e src/servers.toml ] && [ ! -e src/config.toml ]; then
+    mv src/servers.toml src/config.toml
+    echo "Renamed src/servers.toml to src/config.toml"
+fi
+for config in tokens config; do
     if [ ! -e "src/$config.toml" ]; then
         (umask 077 && cp "src/$config.example.toml" "src/$config.toml")
         echo "Fill in src/$config.toml"
@@ -65,7 +69,7 @@ from zoneinfo import ZoneInfo
 import toml
 from tzlocal import get_localzone_name
 
-path = "src/servers.toml"
+path = "src/config.toml"
 with open(path) as f:
     text = f.read()
 if "timezone" not in toml.loads(text):

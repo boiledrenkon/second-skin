@@ -1,5 +1,5 @@
 [tokens]
-me = ""   # Discord account token; "me" is the name you give ./run and ./cli
+myaccount = ""   # Discord account token; "myaccount" is the name you give ./run and ./cli
 
 [keys]    # only for ./run --experimental
 opa = ""  # OpenAI
