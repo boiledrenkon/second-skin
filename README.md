@@ -1,8 +1,17 @@
+<table>
+<tr>
+<td><img src="assets/logo.svg" width="110" alt=""></td>
+<td>
+
 # Second Skin
 
 A personal Discord **self-bot** for archiving and deleting your own message
 history. It logs into your account (not a bot account), saves channel history as JSON
 and can bulk-delete your messages.
+
+</td>
+</tr>
+</table>
 
 > ⚠️ **Self-bots violate the [Discord Terms of Service](https://discord.com/terms)
 > and can get your account banned.** This is a personal research tool. Use it on
