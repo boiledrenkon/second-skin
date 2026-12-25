@@ -6,20 +6,10 @@ dependencies = [
     # discord.py for user accounts. It also installs as "discord", so it can't
     # be installed next to discord.py itself.
     "discord.py-self==2.1.0",
-    # Config files (tokens.toml / servers.toml).
+    # Config files (tokens.toml / config.toml).
     "toml",
     # Finds the computer's timezone in ./install.
     "tzlocal",
-]
-
-[project.optional-dependencies]
-experimental = [
-    # Provider-agnostic LLM calls.
-    "litellm==1.60.0",
-    # Voice replies. 1.0 removed the generate/set_api_key functions we use.
-    "elevenlabs==0.2.27",
-    # Stopword filtering for summaries.
-    "nltk",
 ]
 
 [tool.uv]

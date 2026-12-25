@@ -3,8 +3,6 @@ import asyncio
 import contextlib
 import io
 import json
-import subprocess
-import sys
 import tempfile
 import unittest
 from datetime import timedelta
@@ -15,14 +13,12 @@ from unittest import mock
 import discord
 
 from src.core import bot, chisel, serf
-from src.util import BASE_DIR
 from tests.test_cli import (
     CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, page, user,
 )
 
 CORE = {"list", "reset_cfg", "which_connection", "set_server", "set_channel", "reset_connection", "sendto",
         "note", "delete"}
-EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat", "where", "diagnostic"}
 
 
 class BotTest(unittest.IsolatedAsyncioTestCase):
@@ -160,12 +156,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["channel"] for m in json.loads(path.read_text())],
                          ["general", "thread800"])
 
-    async def test_experimental_is_opt_in(self):
+    async def test_commands(self):
         self.assertEqual({c.name for c in self.bot.commands}, CORE)
-        from src.experimental.cog import Experimental
-
-        await self.bot.add_cog(Experimental(self.bot))
-        self.assertEqual({c.name for c in self.bot.commands}, CORE | EXPERIMENTAL)
 
     def home(self, *names):
         """A server with these text channels, then a forum thread, all cached."""
@@ -263,78 +255,3 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await self.reply("¡reset_connection")
         await self.say("¡delete me num 5 01212024")  # not connected: where it's typed
         self.assertEqual(len(self.deleted), 5)
-
-    async def test_repeat_stops(self):
-        from src.experimental import cog
-
-        await self.bot.add_cog(cog.Experimental(self.bot))
-        real_sleep = asyncio.sleep
-        with mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()) as send, \
-             mock.patch.object(cog, "asyncio", SimpleNamespace(sleep=lambda _: real_sleep(0.001))):
-            await self.say("¡repeat hi")
-            self.assertGreater(send.await_count, 1)
-            await self.say("¡reset_repeat")
-            stopped_at = send.await_count
-            await self.settle()
-            self.assertEqual(send.await_count, stopped_at)
-
-    async def test_only_my_own_reaction_triggers_a_voice_reply(self):
-        from src.experimental import cog
-
-        await self.bot.add_cog(cog.Experimental(self.bot))
-        pal = self.state.store_user(user(PAL))
-        with mock.patch.object(cog.studio, "go", return_value=__file__) as go, \
-             mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()):
-            reaction = SimpleNamespace(me=True, emoji="👴", message=self.message("hi", PAL))
-            self.bot.dispatch("reaction_add", reaction, pal)
-            await self.settle()
-            go.assert_not_called()
-            self.bot.dispatch("reaction_add", reaction, self.bot.user)
-            await self.settle()
-            go.assert_called_once()
-
-    async def test_experimental_commands_and_events(self):
-        from src.experimental import cog, stalker
-
-        extra = cog.Experimental(self.bot)
-        await self.bot.add_cog(extra)
-        pal = self.state.store_user(user(PAL))
-        guild = discord.Guild(state=self.state, data={"id": GUILD, "name": "Home"})
-        home = discord.TextChannel(state=self.state, guild=guild, data={
-            "id": GENERAL, "type": 0, "name": "general", "position": 0})
-        channel = SimpleNamespace(send=mock.AsyncMock(), guild="Home")
-        self.bot.server = {"channel": channel}
-        with mock.patch.object(self.bot, "fetch_user", mock.AsyncMock(return_value=pal)), \
-             mock.patch.object(self.bot, "fetch_channel", mock.AsyncMock(return_value=channel)), \
-             mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()) as send, \
-             mock.patch.object(cog.studio, "summaries") as summaries, \
-             mock.patch.object(cog.studio, "go", return_value=__file__) as go, \
-             mock.patch.object(stalker, "SUMMARY_COUNT", 2):
-            await self.say("¡set_user 2")
-            self.assertEqual(extra.stalker.user, pal)
-            for _ in range(2):
-                self.bot.dispatch("message", discord.Message(
-                    state=self.state, channel=home,
-                    data=message(START, PAL, GENERAL, content="one two three four five six")))
-            self.bot.dispatch("raw_reaction_add", SimpleNamespace(
-                event_type="REACTION_ADD", channel_id=1, user_id=2, emoji="x"))
-            self.bot.dispatch("reaction_add", SimpleNamespace(
-                me=True, emoji="👴", message=self.message("hi", PAL)), self.bot.user)
-            await self.settle()
-            self.assertEqual(len(summaries.call_args.args[0]), 2)
-            channel.send.assert_awaited_once()
-            go.assert_called_once_with("u2", "hi")
-            self.assertIn("file", send.await_args.kwargs)
-            await self.say("¡reset_user")
-            self.assertIsNone(extra.stalker)
-        self.assertEqual(self.errors, [])
-
-    def test_core_does_not_import_experimental_or_ai(self):
-        code = (
-            "import sys, src.core.bot, src.core.cli;"
-            "print([m for m in sys.modules if m.startswith('src.experimental')"
-            " or m in ('litellm', 'nltk', 'elevenlabs')])"
-        )
-        out = subprocess.run([sys.executable, "-W", "ignore", "-c", code],
-                             cwd=BASE_DIR, capture_output=True, text=True, check=True)
-        self.assertEqual(out.stdout.strip(), "[]")

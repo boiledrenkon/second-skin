@@ -9,13 +9,6 @@ from typing import Any, Collection, Iterator, Optional
 from src.core.stone import FORMATS, carve, form
 from src.util import BASE_DIR, gend
 
-# kind -> (filename suffix, extension); each kind gets its own scrolls/ folder.
-MODES = {
-    "summaries": ("", "json"),
-    "logs": ("-{spec}", "json"),
-    "publish": ("-full", "txt"),
-}
-
 
 def _folder(kind) -> str:
     nj = os.path.join(BASE_DIR, "scrolls", kind)
@@ -23,17 +16,9 @@ def _folder(kind) -> str:
     return nj
 
 
-def _name(kind, spec="") -> str:
-    suffix, extension = MODES[kind]
+def _name(spec) -> str:
     # Not random(): discord.py-self reseeds it with a constant, so names repeat.
-    return f"{gend()}{suffix.format(spec=spec)}-{token_hex(8)}.{extension}"
-
-
-def writer(tons, kind) -> str:
-    path = os.path.join(_folder(kind), _name(kind))
-    with open(path, "a") as f:
-        f.write(tons)
-    return path
+    return f"{gend()}-{spec}-{token_hex(8)}.json"
 
 
 def _safe(name: Any) -> str:
@@ -108,7 +93,7 @@ class Ledger:
         self._file.truncate(end)
         if self._names is None:
             self._names = {
-                spec: os.path.join(self._folder, _name("logs", spec)) for spec in specs
+                spec: os.path.join(self._folder, _name(spec)) for spec in specs
             }
             self._append(self._names)
         if self.cursors:

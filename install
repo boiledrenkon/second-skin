@@ -8,18 +8,10 @@ cd "$(dirname "$0")"
 
 UV_VERSION=0.14.0
 
-usage() {
-    echo "usage: ./install [-x | --experimental]"
-    echo "  -x, --experimental  also install what ./run --experimental needs"
-}
-
-experimental=
-case "${1:-}" in
-    "") ;;
-    -x | --experimental) experimental=1 ;;
-    -h | --help) usage; exit ;;
-    *) usage >&2; exit 2 ;;
-esac
+if [ $# -gt 0 ]; then
+    echo "usage: ./install"
+    exit 2
+fi
 
 runtime="$PWD/.runtime"
 uv="$runtime/bin/uv"
@@ -40,19 +32,7 @@ case "$("$uv" --version 2>/dev/null || true)" in
 esac
 
 "$uv" python install 3.10
-if [ -n "$experimental" ]; then
-    "$uv" sync --locked --extra experimental
-    .venv/bin/python - <<'PY'
-import sys
-import nltk
-
-folder = sys.prefix + "/nltk_data"  # one of the places nltk looks by default
-if not nltk.download("stopwords", download_dir=folder, quiet=True):
-    sys.exit("Could not download NLTK's stopwords")
-PY
-else
-    "$uv" sync --locked
-fi
+"$uv" sync --locked
 
 if [ -e src/servers.toml ] && [ ! -e src/config.toml ]; then
     mv src/servers.toml src/config.toml

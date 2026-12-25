@@ -2,7 +2,7 @@ import argparse
 import logging
 import sys
 from functools import partial
-from typing import Any, Optional, Sequence
+from typing import Any, Optional
 
 import discord
 from discord.ext import commands
@@ -38,7 +38,7 @@ def pages(lines: list[str]) -> list[str]:
 
 
 class MessageCollector(commands.Bot):
-    def __init__(self, account: str, extras: Sequence[type[commands.Cog]] = ()) -> None:
+    def __init__(self, account: str) -> None:
         super().__init__(
             command_prefix="¡",
             self_bot=True,
@@ -51,14 +51,12 @@ class MessageCollector(commands.Bot):
             self.http.ws_connect, max_message_size=MAX_GATEWAY_MESSAGE
         )
         self.account = account  # name in tokens.toml
-        self.cog_types = (Core, *extras)
         # Operational state — populated in on_ready (needs self.user to exist)
         self.config: Any = None
         self.server: Optional[dict] = None
 
     async def setup_hook(self) -> None:
-        for cog in self.cog_types:
-            await self.add_cog(cog(self))
+        await self.add_cog(Core(self))
 
     # ------------------------------------------------------------------
     # LIFECYCLE / EVENTS
@@ -275,27 +273,12 @@ class Core(commands.Cog):
 def main() -> None:
     parser = argparse.ArgumentParser(prog="run")
     parser.add_argument("user", help="account name from src/tokens.toml")
-    parser.add_argument(
-        "-x",
-        "--experimental",
-        action="store_true",
-        help="also load src/experimental",
-    )
     args = parser.parse_args()
 
     try:
         token = resolve_user_token(args.user)
         open_toml("config")  # if it's missing, say so before connecting
-        extras = []
-        if args.experimental:
-            # Imported here so the core bot runs without the AI dependencies.
-            try:
-                from src.experimental.cog import Experimental
-            except ModuleNotFoundError as e:
-                sys.exit(f"Missing {e.name}: run ./install --experimental")
-
-            extras.append(Experimental)
-        client = MessageCollector(args.user, extras)
+        client = MessageCollector(args.user)
         client.run(token, log_level=logging.WARNING)
     except Exception as e:
         print(f"Error starting bot: {e}")

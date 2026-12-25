@@ -1,6 +1,2 @@
 [tokens]
 myaccount = ""   # Discord account token; "myaccount" is the name you give ./run and ./cli
-
-[keys]    # only for ./run --experimental
-opa = ""  # OpenAI
-eln = ""  # ElevenLabs

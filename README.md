@@ -41,6 +41,9 @@ Then fill in `src/tokens.toml` and `src/config.toml` (see
 The code is in `src/core`. Dependencies are in `pyproject.toml`, with exact versions
 in `uv.lock`.
 
+AI summaries, voice replies and other unfinished features are on the `experimental`
+branch, which is not currently maintained.
+
 ## Configuration
 
 Config files live in `src/` as TOML and are **git-ignored** where they hold
@@ -163,42 +166,8 @@ Archive *all* users' messages from 21 to 25 Jan 2024 as a simple list.
 
 ## Tests
 
-After `./install --experimental`, this runs against a fake local Discord:
+After `./install`, this runs against a fake local Discord:
 
 ```sh
 .venv/bin/python -m unittest
 ```
-
-## Experimental
-
-> ⚠️ Not currently maintained. These features are unfinished and may not work.
-
-AI summaries, voice replies and a few other commands live in `src/experimental`. To
-turn them on:
-
-```sh
-./install --experimental
-./run <username> --experimental
-```
-
-They need API keys in `src/tokens.toml`:
-
-```toml
-[keys]
-opa = "your-openai-api-key"      # summaries and reply text
-eln = "your-elevenlabs-api-key"  # voice replies
-```
-
-Models are set in `src/experimental/models.toml`.
-
-| Command | Description |
-| --- | --- |
-| `¡set_user <user_id>` | Set the target user to stalk/summarize. |
-| `¡which_user` | Show the current target. |
-| `¡reset_user` | Clear the target. |
-| `¡repeat <text>` | Spam a message in a loop. |
-| `¡reset_repeat` | Stop it. |
-| `¡where`, `¡diagnostic <text>` | Print debug output in the terminal. |
-| 👴 reaction | Answer the message with an AI voice reply. |
-
-Summaries are saved in `scrolls/` and `newsdumps/`, voice replies in `outputs/`.

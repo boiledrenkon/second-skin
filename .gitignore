@@ -38,11 +38,10 @@ src/tokens.toml
 # Server, channel and user ids (servers.toml is its old name)
 src/config.toml
 src/servers.toml
-# Scraped message exports
-newsdumps/
-# Generated JSON/text archives and summaries (src/chisel.py writer)
+# Message exports and unfinished ones (src/core/chisel.py)
 scrolls/
-# Generated TTS audio / text replies
+# Written by the experimental branch
+newsdumps/
 outputs/
 # Local development notes
 docs/

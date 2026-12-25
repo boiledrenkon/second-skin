@@ -145,11 +145,3 @@ def _date(word, zone):
 def resolve_users(config) -> set[int]:
     """User ids from the [users] table (name = id) in config.toml."""
     return {int(user_id) for user_id in config.get("users", {}).values()}
-
-
-# ------------------------------------------------------------------------------
-# BROADCAST                                                                    |
-# ------------------------------------------------------------------------------
-def robo_caller():
-    souls = open_toml("tokens")
-    return souls["keys"]
