@@ -229,3 +229,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         sys.exit(f"Error: {e}")
     except KeyboardInterrupt:
         sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

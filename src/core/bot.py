@@ -195,10 +195,17 @@ def main() -> None:
         client = MessageCollector()
         if args.experimental:
             # Imported here so the core bot runs without the AI dependencies.
-            from src.experimental.cog import Experimental
+            try:
+                from src.experimental.cog import Experimental
+            except ModuleNotFoundError as e:
+                sys.exit(f"Missing {e.name}: run ./install --experimental")
 
             client.add_cog(Experimental(client))
         client.run(token, bot=False)
     except Exception as e:
         print(f"Error starting bot: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

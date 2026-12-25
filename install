@@ -1,0 +1,63 @@
+#!/bin/sh
+# Sets up everything inside this folder, without touching the system's Python:
+#   .runtime/  uv and Python 3.10
+#   .venv/     packages, at the exact versions in uv.lock
+# Safe to run again, e.g. after pulling changes or moving the folder.
+set -eu
+cd "$(dirname "$0")"
+
+UV_VERSION=0.14.0
+
+usage() {
+    echo "usage: ./install [-x | --experimental]"
+    echo "  -x, --experimental  also install what ./run --experimental needs"
+}
+
+experimental=
+case "${1:-}" in
+    "") ;;
+    -x | --experimental) experimental=1 ;;
+    -h | --help) usage; exit ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+runtime="$PWD/.runtime"
+uv="$runtime/bin/uv"
+export UV_PYTHON_INSTALL_DIR="$runtime/python"
+export UV_PYTHON_PREFERENCE=only-managed
+export UV_PYTHON_INSTALL_BIN=0
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+export UV_NO_CACHE=1
+
+case "$("$uv" --version 2>/dev/null || true)" in
+    "uv $UV_VERSION"*) ;;
+    *)
+        mkdir -p "$runtime"
+        curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o "$runtime/uv-install.sh"
+        UV_UNMANAGED_INSTALL="$runtime/bin" sh "$runtime/uv-install.sh"
+        rm "$runtime/uv-install.sh"
+        ;;
+esac
+
+"$uv" python install 3.10
+if [ -n "$experimental" ]; then
+    "$uv" sync --locked --extra experimental
+    .venv/bin/python - <<'PY'
+import sys
+import nltk
+
+folder = sys.prefix + "/nltk_data"  # one of the places nltk looks by default
+if not nltk.download("stopwords", download_dir=folder, quiet=True):
+    sys.exit("Could not download NLTK's stopwords")
+PY
+else
+    "$uv" sync --locked
+fi
+
+for config in tokens servers; do
+    if [ ! -e "src/$config.toml" ]; then
+        (umask 077 && cp "src/$config.example.toml" "src/$config.toml")
+        echo "Fill in src/$config.toml"
+    fi
+done
+echo "Installed. Start with ./cli --help or ./run --help"

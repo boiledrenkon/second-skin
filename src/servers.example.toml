@@ -1,0 +1,7 @@
+# Copy a [servers.<name>] block per server.
+[servers.myserver]
+id = 0    # server id
+gen = 0   # default channel id
+
+[users]   # whose messages the g flag collects
+# pal = 0

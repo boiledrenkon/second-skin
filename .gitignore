@@ -10,6 +10,9 @@ dist/
 *.egg-info/
 .eggs/
 
+# ./install: private uv + Python, and packages
+.runtime/
+
 # Virtual environments
 .venv/
 venv/

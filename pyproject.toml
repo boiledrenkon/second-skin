@@ -1,0 +1,33 @@
+[project]
+name = "second-skin"
+version = "0.1.0"
+requires-python = "==3.10.*"
+dependencies = [
+    # The last version with self-bot support (self_bot=True,
+    # client.run(token, bot=False)). Do not bump to 2.x.
+    "discord.py==1.7.3",
+    # Required by discord.py 1.7.3, and the binding constraint for everything
+    # else here.
+    "aiohttp<3.8",
+    # Config files (tokens.toml / servers.toml).
+    "toml",
+]
+
+[project.optional-dependencies]
+experimental = [
+    # Provider-agnostic LLM calls. litellm>=1.74 needs aiohttp>=3.10 at
+    # import; 1.60.0 still works with the old one.
+    "litellm==1.60.0",
+    # Voice replies. 1.0 removed the generate/set_api_key functions we use.
+    "elevenlabs==0.2.27",
+    # Stopword filtering for summaries.
+    "nltk",
+]
+
+[tool.uv]
+package = false
+
+# This aiohttp has no prebuilt wheel for Python 3.10. Skipping its optional C
+# extensions means nobody needs a compiler to install it.
+[tool.uv.extra-build-variables]
+aiohttp = { AIOHTTP_NO_EXTENSIONS = "1" }

@@ -1,5 +1,7 @@
-#!/usr/bin/env python3.10
-from src.core.bot import main
-
-if __name__ == "__main__":
-    main()
+#!/bin/sh
+cd "$(dirname "$0")" || exit
+if [ ! -x .venv/bin/python ]; then
+    echo "Run ./install first" >&2
+    exit 1
+fi
+exec .venv/bin/python -m src.core.bot "$@"

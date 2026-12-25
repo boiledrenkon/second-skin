@@ -1,6 +1,6 @@
 """End-to-end CLI tests: the real discord.py client against a local fake API.
 
-Run from the repo root: python3.10 -m unittest
+Run from the repo root: .venv/bin/python -m unittest
 """
 import contextlib
 import io
