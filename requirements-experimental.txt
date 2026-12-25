@@ -1,0 +1,17 @@
+# Everything src/experimental needs, on top of the core.
+-r requirements.txt
+
+# Provider-agnostic LLM calls — see llm.py and models.toml in src/experimental.
+# Pinned: litellm>=1.74 hard-imports aiohttp>=3.10 at module load, which is
+# incompatible with discord.py 1.7.3's aiohttp<3.8. 1.60.0 is the newest
+# release that still imports (and runs sync completions via httpx) under the
+# old aiohttp. The real fix is migrating off discord.py 1.7.3 to
+# discord.py-self, which would lift this ceiling.
+litellm==1.60.0
+
+# Text-to-speech for the 👴 reaction reply (src/experimental/studio.py).
+# Pinned: 1.0 removed the generate/set_api_key functions it uses.
+elevenlabs==0.2.27
+
+# Stopword filtering for summary prompts (src/experimental/studio.py).
+nltk

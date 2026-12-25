@@ -1,7 +1,6 @@
 from datetime import datetime as dt
 from inspect import iscoroutinefunction
 from functools import wraps
-import multiprocessing as mp
 import os
 import toml as tl
 
@@ -61,49 +60,17 @@ def resolve_user_token(name):
 
 def resolve_input(start_date, cache_size):
     if start_date:
-        month = start_date[:2]
-        day = start_date[2:4]
-        year = start_date[4:]
-        date = [year, month, day]
-
-        start_date = dt(*[int(item) for item in date])
+        if len(start_date) != 8 or not start_date.isdigit():
+            raise ValueError(f"Bad date '{start_date}': use MMDDYYYY")
+        start_date = dt.strptime(start_date, "%m%d%Y")
     if cache_size:
         cache_size = int(cache_size)
-    return start_date, cache_size
+    return start_date or None, cache_size
 
 
-# ------------------------------------------------------------------------------
-# SERF/STONE                                                                   |
-# ------------------------------------------------------------------------------
-SIZE = 2097152
-
-
-def date_check(sun, whisp_cache):
-    if not whisp_cache:
-        return True
-    last = whisp_cache[-1].created_at
-    print(sun)
-    print(last)
-    return int(sun.day) == int(last.day)
-
-
-def runny(shakers, pan):
-    movers = []
-    for grain, salt in enumerate(shakers):
-        form_id = 2**grain
-        pepper = mp.Process(target=pan, args=(salt, form_id))
-        movers.append(pepper)
-        pepper.start()
-    for van in movers:
-        van.join()
-    return
-
-
-def hardboiled(shakers, pan):
-    for grain, salt in enumerate(shakers):
-        form_id = 2**grain
-        pan(salt, form_id)
-    return
+def resolve_users(config) -> set[int]:
+    """User ids from the [users] table (name = id) in servers.toml."""
+    return {int(user_id) for user_id in config.get("users", {}).values()}
 
 
 # ------------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 # Provider-agnostic text generation. Every model call in the project goes
 # through complete(); nothing else hardcodes a model or a provider SDK.
 #
-# Models are named by *role* (e.g. "summarize", "reply") in src/models.toml,
+# Models are named by *role* (e.g. "summarize", "reply") in src/experimental/models.toml,
 # mapping each role to a litellm "provider/model" string:
 #
 #     summarize = "openai/gpt-4o-mini"
@@ -45,10 +45,10 @@ def load_provider_keys() -> None:
 
 
 def resolve_model(role: str) -> str:
-    models = open_toml("models")
+    models = open_toml("experimental/models")
     model = models.get(role)
     if not model:
-        raise KeyError(f"No model configured for role '{role}' in src/models.toml")
+        raise KeyError(f"No model configured for role '{role}' in src/experimental/models.toml")
     return model
 
 

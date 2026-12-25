@@ -6,9 +6,9 @@ from typing import Any
 
 from nltk.corpus import stopwords
 
+from src.core.chisel import writer
+from src.experimental.llm import complete
 from src.util import BASE_DIR, robo_caller
-from src.llm import complete
-from src.chisel import writer
 
 def toy():
     print(complete(prompt="Say this is a test", role="summarize", max_tokens=8))
@@ -16,6 +16,8 @@ def toy():
 
 def summaries(data: list[Any]) -> None:
     queries = package(data)
+    if not queries:
+        return
     print(len(queries))
     desires = []
     for desire in queries:
@@ -45,12 +47,12 @@ def diary(desires) -> None:
         sort_keys=True,
         default=str
     )
-    writer(inactions, "")
+    writer(inactions, "", "summaries")
 
 
 def publish(desires) -> None:
     metangels = "\n\n".join(text for text in desires if text)
-    writer(metangels.strip(), "")
+    writer(metangels.strip(), "", "publish")
 #-------------------------------------------------------------------------------
 # 
 #-------------------------------------------------------------------------------
@@ -78,23 +80,19 @@ def sift(node):
 
 
 def chop(ginger):
-    counter = 0
+    """Join the usable messages into loads of at most ROBO_LIMIT characters."""
     loads = []
     mainload = ""
-    print(ginger)
     for node in ginger:
         valid = sift(node)
         if not valid:
             continue
-        if counter >= ROBO_LIMIT:
+        if mainload and len(mainload) + len(". ") + len(valid) > ROBO_LIMIT:
             loads.append(mainload)
-            mainload = valid
-            counter = len(mainload)
-        else:
-            mainload = mainload + ". " + valid
-            counter = len(mainload)
-    mainload = mainload[:MSG_OVER]
-    loads.append(mainload)
+            mainload = ""
+        mainload = f"{mainload}. {valid}" if mainload else valid
+    if mainload:
+        loads.append(mainload)
     return loads
 
 
@@ -126,7 +124,6 @@ def package(data, prompt: str = "summarize") -> list[dict[str, Any]]:
 AUDIO_DIR = os.path.join(BASE_DIR, "outputs", "audio", "UncleJoe")
 TTS_VOICE = "Uncle Joe"
 TTS_MODEL = "eleven_multilingual_v2"
-_audio_count = 0
 
 
 def _reply_text(user: str, message: str) -> str:
@@ -145,7 +142,7 @@ def _reply_text(user: str, message: str) -> str:
     )
 
 
-def _speak(text: str, num: int) -> str:
+def _speak(text: str) -> str:
     from elevenlabs import get_api_key, set_api_key, generate, save
 
     if get_api_key() is None:
@@ -156,14 +153,10 @@ def _speak(text: str, num: int) -> str:
         model=TTS_MODEL,
     )
     os.makedirs(AUDIO_DIR, exist_ok=True)
-    path = f"{AUDIO_DIR}/{num}.mp3"
+    path = f"{AUDIO_DIR}/{time.time_ns()}.mp3"
     save(audio, path)
     return path
 
 
 def go(user: str, message: str) -> str:
-    global _audio_count
-    text = _reply_text(user, message)
-    path = _speak(text, _audio_count)
-    _audio_count += 1
-    return path
+    return _speak(_reply_text(user, message))

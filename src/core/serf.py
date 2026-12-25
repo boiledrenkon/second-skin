@@ -1,0 +1,160 @@
+import asyncio
+from datetime import datetime as dt, timedelta
+from typing import Any, Callable, Collection, Optional
+
+import discord
+
+HISTORY_PAUSE = 0.25
+DELETE_PAUSE = 2
+
+
+class Intern:
+    def __init__(self, user: Any) -> None:
+        # Static
+        self._user = user
+
+        # Operations
+        self.reset()
+
+    def setup(
+        self,
+        collect_flags: str,
+        channel: Any,
+        start: Optional[dt],
+        target: Optional[int],
+        users: Optional[Collection[int]] = None,
+    ) -> None:
+        """Prepare a collection run. Dates are naive UTC, like created_at."""
+        self.reset()
+        self.whisp_cache = []
+
+        self._channel = channel
+        self._start = start
+        self._sun = start
+        # history() skips the whole millisecond of a datetime cursor.
+        self._cursor = start and start - timedelta(milliseconds=1)
+        self._user_group = users
+        self._set_modes(collect_flags, target)
+
+    def reset(self) -> None:
+        self.whisp_cache = None
+
+        self._channel = None
+        self._ama_cb = None
+        self._reap_cb = None
+        self._start = None
+        self._sun = None  # created_at of the last message seen
+        self._cursor = None  # where the next page starts
+
+        # Optional
+        self._user_group = None  # user ids, for g
+        self._target = None  # message count, only set for k
+        self._end = None  # end of the day, only set for d
+
+    def _how_to_div(self, ing: str) -> Callable:
+        def the_user(whisp) -> bool:
+            return whisp.author == self._user
+
+        def a_user(whisp) -> bool:
+            return whisp.author.id in self._user_group
+
+        def any_user(_) -> bool:
+            return True
+
+        breath: dict[str, Callable] = {"m": the_user, "g": a_user, "a": any_user}
+        return breath[ing]
+
+    def _how_to_reap(self, ing: str) -> Callable:
+        def some() -> bool:
+            return len(self.whisp_cache) < self._target
+
+        def alll() -> bool:
+            return True  # reap() stops when the channel runs out
+
+        def day() -> bool:
+            return self._sun < self._end
+
+        slic: dict[str, Callable] = {"k": some, "n": alll, "d": day}
+        return slic[ing]
+
+    def _set_modes(self, collect_flags: str, target: Optional[int]) -> None:
+        sea, land = collect_flags[:1], collect_flags[1:]
+        if sea not in ("m", "g", "a") or land not in ("k", "n", "d"):
+            raise ValueError(f"Bad flags '{collect_flags}': use m/g/a then k/n/d")
+        if sea == "g" and not self._user_group:
+            raise ValueError("Flag g needs a [users] table in src/servers.toml")
+        if land == "k":
+            if target is None or target < 1:
+                raise ValueError("Flag k needs a message count")
+            self._target = target
+        if land == "d":
+            if self._start is None:
+                raise ValueError("Flag d needs a date")
+            self._end = self._start + timedelta(days=1)
+        self._ama_cb = self._how_to_div(sea)
+        self._reap_cb = self._how_to_reap(land)
+
+    async def ama(self) -> Optional[list[Any]]:
+        """Next page of matching messages, or None once the channel runs out."""
+        whisps = await self._channel.history(
+            limit=200, oldest_first=True, after=self._cursor
+        ).flatten()
+        if not whisps:
+            return None
+        self._cursor = whisps[-1]
+        self._sun = whisps[-1].created_at
+        basket = [
+            whisp
+            for whisp in whisps
+            if self._ama_cb(whisp)
+            and (self._end is None or whisp.created_at < self._end)
+        ]
+        await asyncio.sleep(HISTORY_PAUSE)
+        return basket
+
+    async def reap(self) -> None:
+        """Fill whisp_cache.
+
+        Errors propagate so that a partial collection is never mistaken for a
+        complete one; whatever was collected first stays in whisp_cache.
+        """
+        while self._reap_cb():
+            basket = await self.ama()
+            if basket is None:
+                break
+            self.whisp_cache += basket
+            if self._target is not None:
+                # Pages overshoot, and shred() deletes whatever is in here.
+                del self.whisp_cache[self._target :]
+            print(f"\nCollecting from: {self._sun}")
+            print(f"Basket size: {len(self.whisp_cache)}")
+
+    async def shred(self, whisps: Optional[list[Any]] = None) -> tuple[int, int]:
+        """Delete whisps (default: whisp_cache) and return (deleted, skipped).
+
+        Messages Discord won't delete, such as system messages, are skipped.
+        """
+        if whisps is None:
+            whisps = self.whisp_cache
+        print(
+            f"""
+                I  stawted at {dt.now()}
+                \t-john_alite
+                """
+        )
+        skipped = 0
+        for count, whisp in enumerate(whisps, 1):
+            print(f"#{count}", end="", flush=True)
+            await asyncio.sleep(DELETE_PAUSE)
+            try:
+                await whisp.delete()
+            except (discord.Forbidden, discord.NotFound) as e:
+                skipped += 1
+                print(f" skipped: {e}")
+        print(
+            f"""\n
+                I  finished at {dt.now()}
+                \t-john_alite
+                """
+        )
+        return len(whisps) - skipped, skipped
