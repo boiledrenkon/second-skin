@@ -80,7 +80,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_uses_its_arguments(self):
         await self.say("¡delete me num 5 01212024 -y")
-        self.assertEqual(len(self.deleted), 5)
+        self.assertEqual(len(self.deleted), 6)  # and the command
 
     async def test_delet_without_a_date_deletes_nothing(self):
         for line, answer in (
@@ -121,8 +121,9 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                     self.bot.dispatch("message", typed(n, *answer))
                     await self.settle()
         base = discord.utils.time_snowflake(late)
-        cleaned = [m - base for m in self.deleted if m >= base]
-        deleted = [m for m in self.deleted if m < base]
+        command = self.message(line).id  # shown as 0
+        cleaned = [max(m - base, 0) for m in self.deleted if m >= command]
+        deleted = [m for m in self.deleted if m < command]
         self.deleted.clear()
         return sent, cleaned, deleted
 
@@ -131,12 +132,12 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         elsewhere = discord.DMChannel(me=self.bot.user, state=self.state,
                                       data={"id": "701", "type": 1, "recipients": [user(PAL)]})
         for answers, cleaned, deleted in (
-            ([("yes",)], [1, 100], mine[:-3:-1]), ([(" Y ",)], [1, 100], mine[:-3:-1]),
-            ([("no",)], [1, 100], []), ([("no",), ("yes",)], [1, 100], []),
-            ([("never mind",), ("yes",)], [1], []),  # not an answer, so it's kept
-            ([("¡which_connection",), ("yes",)], [1], []),
-            ([("yes", PAL), ("no",)], [1, 101], []), ([("yes", ME, elsewhere), ("no",)], [1, 101], []),
-            ([("yes", PAL), ("yes",)], [1, 101], mine[:-3:-1]),
+            ([("yes",)], [0, 1, 100], mine[:-3:-1]), ([(" Y ",)], [0, 1, 100], mine[:-3:-1]),
+            ([("no",)], [0, 1, 100], []), ([("no",), ("yes",)], [0, 1, 100], []),
+            ([("never mind",), ("yes",)], [0, 1], []),  # not an answer, so it's kept
+            ([("¡which_connection",), ("yes",)], [0, 1], []),
+            ([("yes", PAL), ("no",)], [0, 1, 101], []), ([("yes", ME, elsewhere), ("no",)], [0, 1, 101], []),
+            ([("yes", PAL), ("yes",)], [0, 1, 101], mine[:-3:-1]),
         ):
             with self.subTest(answers):
                 sent, *rest = await self.ask("¡delete me num 2", *answers)
@@ -150,8 +151,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Delete 50 messages", sent[0])
             await asyncio.sleep(0.2)
             await self.say("yes")
-        self.assertEqual(len(self.deleted), 1)  # the question
-        self.assertNotIn(self.deleted[0], [int(m["id"]) for m in self.history])
+        self.assertEqual(len(self.deleted), 2)  # the command and the question
+        self.assertFalse(set(self.deleted) & {int(m["id"]) for m in self.history})
 
     async def test_a_second_delete_cancels_the_first(self):
         mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
@@ -167,10 +168,10 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.history.append(message(START + timedelta(days=30), ME, DM))
         self.assertEqual(int(self.history[-1]["id"]), command.id)
         await self.say("¡delete me num 2 -y")
-        self.assertEqual(self.deleted, mine[:-3:-1])
+        self.assertEqual(self.deleted, [command.id, *mine[:-3:-1]])
         self.deleted.clear()
         await self.say("¡delete me num 2 oldest -y")
-        self.assertEqual(self.deleted, mine[:2])
+        self.assertEqual(self.deleted, [command.id, *mine[:2]])
 
     async def test_note_newest_with_a_format(self):
         await self.say("¡note everyone num 3 full-list newest")
@@ -317,4 +318,4 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.deleted, list(self.logs.rglob("*.json"))), ([], []))
         await self.reply("¡reset_connection")
         await self.say("¡delete me num 5 01212024 -y")  # not connected: where it's typed
-        self.assertEqual(len(self.deleted), 5)
+        self.assertEqual(len(self.deleted), 6)  # and the command

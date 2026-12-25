@@ -279,9 +279,19 @@ class Core(commands.Cog):
         if not intern.whisp_cache:
             await ctx.send("No messages found")
             return
-        if ask and not await self._confirm(ctx, intern.whisp_cache):
+        if not ask:
+            await self._tidy(ctx.message)
+        elif not await self._confirm(ctx, intern.whisp_cache):
             return
         await intern.shred()
+
+    async def _tidy(self, *messages: discord.Message) -> None:
+        """Remove a finished command's messages, or they'd be your newest ones."""
+        for message in messages:
+            try:
+                await message.delete()
+            except discord.HTTPException as e:
+                print(f"Couldn't remove '{message.content}': {e}")
 
     async def _confirm(self, ctx: commands.Context, whisps: list[Any]) -> bool:
         """Ask in the channel. Anything but a yes from you, there and next, is a no."""
@@ -302,13 +312,9 @@ class Core(commands.Cog):
         except asyncio.TimeoutError:
             answer = None
         word = answer.content.strip().lower() if answer else ""
-        # Left behind, these would be your newest messages. Anything else you
-        # wrote instead of answering stays.
-        for message in [question] + [answer] * (word in ("y", "yes", "n", "no")):
-            try:
-                await message.delete()
-            except discord.HTTPException as e:
-                print(f"Couldn't remove '{message.content}': {e}")
+        # Anything else you wrote instead of answering stays.
+        answered = word in ("y", "yes", "n", "no")
+        await self._tidy(ctx.message, question, *[answer] * answered)
         return word in ("y", "yes")
 
 
