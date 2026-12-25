@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime as dt, timedelta
-from typing import Any, Callable, Collection, Optional
+from typing import Any, AsyncIterator, Callable, Collection, Optional
 
 import discord
 
@@ -23,8 +23,12 @@ class Intern:
         start: Optional[dt],
         target: Optional[int],
         users: Optional[Collection[int]] = None,
+        cursor: Optional[int] = None,
     ) -> None:
-        """Prepare a collection run. Dates are naive UTC, like created_at."""
+        """Prepare a collection run. Dates are naive UTC, like created_at.
+
+        cursor is the id of the last message an earlier run got to.
+        """
         self.reset()
         self.whisp_cache = []
 
@@ -33,6 +37,9 @@ class Intern:
         self._sun = start
         # history() skips the whole millisecond of a datetime cursor.
         self._cursor = start and start - timedelta(milliseconds=1)
+        if cursor is not None:
+            self._cursor = discord.Object(cursor)
+            self._sun = self._cursor.created_at
         self._user_group = users
         self._set_modes(collect_flags, target)
 
@@ -45,6 +52,7 @@ class Intern:
         self._start = None
         self._sun = None  # created_at of the last message seen
         self._cursor = None  # where the next page starts
+        self._count = 0  # matching messages so far
 
         # Optional
         self._user_group = None  # user ids, for g
@@ -66,10 +74,10 @@ class Intern:
 
     def _how_to_reap(self, ing: str) -> Callable:
         def some() -> bool:
-            return len(self.whisp_cache) < self._target
+            return self._count < self._target
 
         def alll() -> bool:
-            return True  # reap() stops when the channel runs out
+            return True  # pages() stops when the channel runs out
 
         def day() -> bool:
             return self._sun < self._end
@@ -112,22 +120,28 @@ class Intern:
         await asyncio.sleep(HISTORY_PAUSE)
         return basket
 
+    async def pages(self) -> AsyncIterator[tuple[int, list[Any]]]:
+        """Yield (id of the last message read, matching messages) per page."""
+        while self._reap_cb():
+            basket = await self.ama()
+            if basket is None:
+                break
+            if self._target is not None:
+                # Pages overshoot, and shred() deletes whatever is in here.
+                del basket[self._target - self._count :]
+            self._count += len(basket)
+            print(f"\nCollecting from: {self._sun}")
+            print(f"Basket size: {self._count}")
+            yield self._cursor.id, basket
+
     async def reap(self) -> None:
         """Fill whisp_cache.
 
         Errors propagate so that a partial collection is never mistaken for a
         complete one; whatever was collected first stays in whisp_cache.
         """
-        while self._reap_cb():
-            basket = await self.ama()
-            if basket is None:
-                break
+        async for _, basket in self.pages():
             self.whisp_cache += basket
-            if self._target is not None:
-                # Pages overshoot, and shred() deletes whatever is in here.
-                del self.whisp_cache[self._target :]
-            print(f"\nCollecting from: {self._sun}")
-            print(f"Basket size: {len(self.whisp_cache)}")
 
     async def shred(self, whisps: Optional[list[Any]] = None) -> tuple[int, int]:
         """Delete whisps (default: whisp_cache) and return (deleted, skipped).

@@ -1,14 +1,13 @@
-import json
-from src.util import resolve_key
-
-
-def form(key, whisp_cache):
+def form(spec, whisps):
     forms = {1: simple_array, 2: full_array, 4: simple_map, 8: full_map}
-    specs = resolve_key(key)
-    return [
-        json.dumps(forms[spec](whisp_cache), indent=2, sort_keys=True, default=str)
-        for spec in specs
-    ]
+    return forms[spec](whisps)
+
+
+def join(parts):
+    """Combine pages that share one format into a single array or map."""
+    if isinstance(parts[0], dict):
+        return {key: whisp for part in parts for key, whisp in part.items()}
+    return [whisp for part in parts for whisp in part]
 
 
 def simple_array(whisp_cache):

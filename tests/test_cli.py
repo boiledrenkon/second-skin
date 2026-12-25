@@ -156,7 +156,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         return out.getvalue()
 
     def saved(self):
-        return [json.loads(path.read_text()) for path in sorted(self.logs.glob("*"))]
+        return [json.loads(path.read_text()) for path in sorted(self.logs.rglob("*.json"))]
 
     def count(self, channel=GENERAL):
         return len(self.discord.messages[channel])
@@ -187,7 +187,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_every_editor_key(self):
         await self.cli("note ak 01212024 3 -s home --key 15")
-        names = sorted(path.name for path in self.logs.glob("*"))
+        names = sorted(path.name for path in self.logs.rglob("*.json"))
         self.assertEqual([name.split("-")[3] for name in names], ["1", "2", "4", "8"])
         for log in self.saved():
             self.assertEqual(len(log), 3)
@@ -202,6 +202,92 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(discord.HTTPException):
             await self.cli("note an 01212024 -s home")
         self.assertEqual(len(self.saved()[0]), 200)
+
+    def partial(self):
+        return list((self.logs.parent / "partial").glob("*"))
+
+    async def interrupt(self, line, after):
+        self.discord.history_calls = 0
+        self.discord.fail_after = after
+        with self.assertRaises(discord.HTTPException):
+            await self.cli(line)
+        self.discord.fail_after = None
+        self.discord.history_calls = 0
+
+    async def test_note_resumes_into_the_same_file(self):
+        await self.cli("note an 01212024 -s home --key 15")
+        whole = self.saved()
+        for path in self.logs.rglob("*.json"):
+            path.unlink()
+        await self.interrupt("note an 01212024 -s home --key 15", after=2)
+        out = await self.cli("note an 01212024 -c 600 --key 15")  # same channel
+        self.assertIn("200 messages already saved", out)
+        self.assertEqual(self.discord.history_calls, 5)  # 7 from the start
+        self.assertEqual(self.saved(), whole)
+        self.assertEqual(self.partial(), [])
+
+    async def test_note_resumes_after_a_crash_mid_write(self):
+        await self.interrupt("note an -s home", after=4)
+        for path in self.logs.rglob("*.json"):
+            path.unlink()  # a crash leaves only the progress file
+        [progress] = self.partial()
+        progress.write_bytes(progress.read_bytes()[:-50])
+        await self.cli("note an -s home")
+        ids = [m["message_id"] for m in self.saved()[0]]
+        self.assertEqual(ids, [int(m["id"]) for m in self.discord.messages[GENERAL]])
+
+    async def test_note_resumes_counts_and_days(self):
+        await self.interrupt("note ak 01212024 450 -s home", after=2)
+        await self.cli("note ak 01212024 450 -s home")
+        self.assertEqual(len(self.saved()[0]), 450)
+
+        for path in self.logs.rglob("*.json"):
+            path.unlink()
+        self.discord.messages[GENERAL] = [
+            message(START + timedelta(minutes=5 * n), PAL, GENERAL, n) for n in range(500)
+        ]
+        await self.interrupt("note ad 01212024 -s home", after=2)
+        await self.cli("note ad 01212024 -s home")
+        self.assertEqual(len(self.saved()[0]), 288)
+
+    async def test_note_resumes_a_guild(self):
+        # general takes 7 requests and news 1; fail once both have been saved.
+        await self.interrupt("note an -g home", after=8)
+        late = message(START + timedelta(hours=600), PAL, GENERAL, 7)
+        self.discord.messages[GENERAL].append(late)
+        await self.cli("note an -g home")
+        ids = [m["message_id"] for m in self.saved()[0]]
+        expected = self.discord.messages[GENERAL] + self.discord.messages[NEWS]
+        self.assertEqual(ids, [int(m["id"]) for m in expected])
+
+    async def test_note_does_not_resume_a_different_or_finished_run(self):
+        await self.interrupt("note an -s home", after=2)
+        self.assertNotIn("Resuming", await self.cli("note mn -s home"))
+        self.assertIn("Resuming", await self.cli("note an -s home"))
+        self.assertNotIn("Resuming", await self.cli("note an -s home"))
+        self.assertEqual(len(self.saved()), 3)
+
+    async def test_note_sorts_exports_into_folders(self):
+        for place, folder in (("-c 600", "me/Home/general"), ("-g home", "me/Home"),
+                              ("-c 700", "me/DMs/u2")):
+            with self.subTest(place):
+                out = await self.cli(f"note an {place}")
+                self.assertEqual(Path(out.split()[-1]).parent, self.logs / folder)
+
+    def test_folder_names_stay_inside_logs(self):
+        for name, folder in (("a/b: c", "a_b_ c"), ("..", "_"), ("", "_"), ("🎄 chat", "🎄 chat")):
+            self.assertEqual(chisel._safe(name), folder)
+        self.assertLessEqual(len(chisel._safe("🎄" * 100).encode()), 255)
+
+    async def test_note_refuses_to_run_twice_at_once(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            with chisel.Ledger(1, ["run"], "me"):
+                with self.assertRaisesRegex(ValueError, "already running"):
+                    chisel.Ledger(1, ["run"], "me")
+
+    async def test_failed_start_leaves_no_progress_file(self):
+        await self.interrupt("note an -s home", after=0)
+        self.assertEqual(self.partial(), [])
 
     async def test_delete_count_is_exact(self):
         await self.cli("delete mk 01212024 5 -s home", answer="y")

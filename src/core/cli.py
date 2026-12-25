@@ -6,7 +6,7 @@
 import argparse
 import asyncio
 import sys
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import discord
 
@@ -86,6 +86,10 @@ def _guild_id(config: dict, name: str) -> int:
     return int(name) if name.isdigit() else int(_server(config, name)["id"])
 
 
+def _channel_id(config: dict, args: Any) -> int:
+    return args.channel or int(_server(config, args.server)["gen"])
+
+
 async def _channel(client: discord.Client, channel_id: int) -> Any:
     channel = await client.fetch_channel(channel_id)
     if not isinstance(channel, discord.abc.Messageable):
@@ -112,57 +116,76 @@ async def _guild_channels(client: discord.Client, guild_id: int) -> list[Any]:
 async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     if getattr(args, "guild", None):
         return await _guild_channels(client, _guild_id(config, args.guild))
-    channel_id = args.channel or int(_server(config, args.server)["gen"])
-    return [await _channel(client, channel_id)]
+    return [await _channel(client, _channel_id(config, args))]
 
 
 # ------------------------------------------------------------------------------
 # COMMANDS                                                                     |
 # ------------------------------------------------------------------------------
-async def _collect(
-    client: discord.Client, config: dict, args: Any, whisps: list[Any]
-) -> None:
-    """Append matching messages to whisps, channel by channel.
+async def _checked_places(client: discord.Client, config: dict, args: Any) -> list[Any]:
+    """_places, but bad dates or flags fail before any request."""
+    start, target = resolve_input(args.date, args.target)
+    Intern(client.user).setup(args.flags, None, start, target, resolve_users(config))
+    return await _places(client, config, args)
 
-    Fills a caller-owned list so a failure part-way still leaves the caller with
-    everything collected before it.
+
+async def _collect(
+    client: discord.Client,
+    config: dict,
+    args: Any,
+    places: list[Any],
+    keep: Callable[[int, int, list[Any]], None],
+    ledger: Optional[chisel.Ledger] = None,
+) -> None:
+    """Pass each page to keep(channel id, last message id, matching messages).
+
+    Continues from ledger, if given.
     """
     start, target = resolve_input(args.date, args.target)
     users = resolve_users(config)
     intern = Intern(client.user)
-    # Check the flags before making any requests.
-    intern.setup(args.flags, None, start, target, users)
+    count = ledger.count if ledger else 0
+    cursors = ledger.cursors if ledger else {}
 
-    for channel in await _places(client, config, args):
-        left = None if target is None else target - len(whisps)
+    for channel in places:
+        left = None if target is None else target - count
         if args.flags[1] == "k" and left < 1:
             break
-        intern.setup(args.flags, channel, start, left, users)
+        cursor = cursors.get(channel.id)
+        intern.setup(args.flags, channel, start, left, users, cursor)
         try:
-            await intern.reap()
+            async for last, basket in intern.pages():
+                count += len(basket)
+                keep(channel.id, last, basket)
         except discord.Forbidden:
             if not args.guild:
                 raise
             print(f"Skipped {channel}: no access")
-        finally:
-            whisps += intern.whisp_cache
 
 
 async def _note(client: discord.Client, config: dict, args: Any) -> None:
-    whisps: list[Any] = []
-    try:
-        await _collect(client, config, args, whisps)
-    finally:
-        if whisps:
-            for path in chisel.editor(whisps, args.key):
-                print(path)
-        else:
-            print("No messages found")
+    places = await _checked_places(client, config, args)
+    if not places:
+        print("No messages found")
+        return
+    start, target = resolve_input(args.date, args.target)
+    if args.guild:
+        place = f"guild {_guild_id(config, args.guild)}"
+    else:
+        place = f"channel {_channel_id(config, args)}"
+    users = sorted(resolve_users(config)) if args.flags[0] == "g" else None
+    run = [client.user.id, args.flags, str(start), target, place, users]
+    folder = chisel.shelf(args.user, places[0], whole_server=bool(args.guild))
+    with chisel.Ledger(args.key, run, folder) as ledger:
+        await _collect(client, config, args, places, ledger.add, ledger)
 
 
 async def _delete(client: discord.Client, config: dict, args: Any) -> None:
     whisps: list[Any] = []
-    await _collect(client, config, args, whisps)
+    places = await _checked_places(client, config, args)
+    await _collect(
+        client, config, args, places, lambda _, __, basket: whisps.extend(basket)
+    )
     if not whisps:
         print("No messages found")
         return

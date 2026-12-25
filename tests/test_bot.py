@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat"
 
 class BotTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.bot = bot.MessageCollector()
+        self.bot = bot.MessageCollector("me")
         self.state = self.bot._connection
         self.state.user = discord.ClientUser(state=self.state, data=user(ME))
         self.dm = discord.DMChannel(
@@ -88,7 +89,26 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_writes_each_editor_key(self):
         await self.say("¡note ad 01212024 0 5")
-        self.assertEqual(len(list(self.logs.iterdir())), 2)
+        self.assertEqual(len(list(self.logs.rglob("*.json"))), 2)
+
+    async def test_note_resumes(self):
+        self.history = [message(START + timedelta(hours=n), PAL, DM, n) for n in range(300)]
+        fetch, calls = self.state.http.logs_from, []
+
+        async def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 3:
+                raise OSError("connection lost")
+            return await fetch(*args, **kwargs)
+
+        with mock.patch.object(self.state.http, "logs_from", flaky):
+            await self.say("¡note ak 01212024 250")
+            self.assertEqual(len(self.errors), 1)
+            await self.say("¡note ak 01212024 250")
+        [path] = self.logs.rglob("*.json")
+        self.assertEqual(path.parent, self.logs / "me" / "DMs" / "u2")
+        ids = [m["message_id"] for m in json.loads(path.read_text())]
+        self.assertEqual(ids, [int(m["id"]) for m in self.history[:250]])
 
     async def test_experimental_is_opt_in(self):
         self.assertEqual({c.name for c in self.bot.commands}, CORE)

@@ -86,6 +86,9 @@ Where: `-s` a server's `gen` channel, `-c` a channel or DM id, `-g` a whole serv
 (name or id). `delete` only takes your own messages (`m`) and asks first; `-y`
 skips that.
 
+`note` saves as it goes. If it stops early, run the same command again to
+continue; to start over instead, delete `scrolls/partial/` first.
+
 ## Bot commands
 
 All commands are prefixed with `¡`.
@@ -166,7 +169,10 @@ Archive *all* users' messages from 21 Jan 2024 as a simple list.
 
 ## Output locations
 
-- Scraped exports & summaries → `scrolls/` (and `newsdumps/`, git-ignored)
+- Scraped messages → `scrolls/logs/<username>/<server>/<channel>/`, or
+  `<username>/<server>/` for a whole server and `<username>/DMs/<name>/` for DMs
+- Summaries → `scrolls/` (and `newsdumps/`, git-ignored)
+- Unfinished collections → `scrolls/partial/`
 - Voice replies → `outputs/`
 - Secrets → `src/tokens.toml` (git-ignored)
 

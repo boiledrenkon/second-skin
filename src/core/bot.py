@@ -15,13 +15,14 @@ def location(server: dict) -> str:
 
 
 class MessageCollector(commands.Bot):
-    def __init__(self) -> None:
+    def __init__(self, account: str) -> None:
         super().__init__(
             command_prefix="¡",
             self_bot=True,
             help_command=None,
             intents=None,
         )
+        self.account = account  # name in tokens.toml
         # Operational state — populated in on_ready (needs self.user to exist)
         self.intern: Optional[serf.Intern] = None
         self.config: Any = None
@@ -130,14 +131,26 @@ class MessageCollector(commands.Bot):
         target: Optional[str] = None,
         form_key: int = 1,
     ) -> None:
-        self._setup_intern(ctx, collect_flags, start_date, target)
-        try:
-            await self.intern.reap()
-        finally:
-            # On an error, still save what was collected before it.
-            if self.intern.whisp_cache:
-                chisel.editor(self.intern.whisp_cache, form_key)
-            self.intern.reset()
+        start, count = resolve_input(start_date, target)
+        channel = self._target_channel(ctx)
+        users = resolve_users(self.config)
+        listed = sorted(users) if collect_flags[:1] == "g" else None
+        place = f"channel {channel.id}"
+        run = [self.user.id, collect_flags, str(start), count, place, listed]
+        # Not self.intern: a second command would redirect this collection.
+        intern = serf.Intern(self.user)
+        intern.setup(collect_flags, channel, start, count, users)
+        folder = chisel.shelf(self.account, channel)
+        with chisel.Ledger(form_key, run, folder) as ledger:
+            left = count
+            if collect_flags[1] == "k":
+                left = count - ledger.count
+                if left < 1:
+                    return
+            cursor = ledger.cursors.get(channel.id)
+            intern.setup(collect_flags, channel, start, left, users, cursor)
+            async for last, basket in intern.pages():
+                ledger.add(channel.id, last, basket)
 
     async def delete(
         self,
@@ -192,7 +205,7 @@ def main() -> None:
 
     try:
         token = resolve_user_token(args.user)
-        client = MessageCollector()
+        client = MessageCollector(args.user)
         if args.experimental:
             # Imported here so the core bot runs without the AI dependencies.
             try:
