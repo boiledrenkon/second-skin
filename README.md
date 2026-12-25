@@ -1,6 +1,6 @@
 <table>
 <tr>
-<td><img src="assets/logo.svg" width="110" alt=""></td>
+<td width="136"><img src="assets/logo.svg" width="110" alt=""></td>
 <td>
 
 # Second Skin
