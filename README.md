@@ -108,9 +108,9 @@ All commands are prefixed with `¡`.
 | `¡sendto <text...>` | Send a message to the connected channel. |
 | `¡reset_cfg` | Reload `config.toml`. |
 | `¡note <who> <how> [newest\|oldest] [format ...]` | Scrape & archive messages, threads included (see below). |
-| `¡delete <who> <how> [newest\|oldest]` | Scrape & delete matching messages, **without asking first**. |
+| `¡delete <who> <how> [newest\|oldest] [-y]` | Scrape & delete matching messages. Asks first in the channel you type in; anything but `yes` within a minute cancels. `-y` skips that. |
 
-`<who>` and `<how>` are the same as in the CLI, but `¡delete me now` needs a date.
+`<who>` and `<how>` are the same as in the CLI, but `¡delete me now -y` needs a date.
 
 ## Which messages
 

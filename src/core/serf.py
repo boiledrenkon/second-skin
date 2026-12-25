@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime as dt, timedelta
+from datetime import datetime as dt, timedelta, tzinfo
 from typing import Any, AsyncIterator, Callable, Collection, Optional
 
 import discord
@@ -147,6 +147,16 @@ class Intern:
                 """
         )
         return len(whisps) - skipped, skipped
+
+
+def deletion_question(whisps: Collection[Any], zone: tzinfo) -> str:
+    first = min(whisp.created_at for whisp in whisps).astimezone(zone)
+    last = max(whisp.created_at for whisp in whisps).astimezone(zone)
+    places = ", ".join(dict.fromkeys(str(whisp.channel) for whisp in whisps))
+    return (
+        f"Delete {len(whisps)} message{'s' * (len(whisps) != 1)} from {places}, "
+        f"{first:%Y-%m-%d %H:%M} to {last:%Y-%m-%d %H:%M}?"
+    )
 
 
 def server_lines(guilds: Collection[Any], config: dict) -> list[str]:

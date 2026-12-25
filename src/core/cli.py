@@ -212,14 +212,8 @@ async def _delete(client: discord.Client, config: dict, args: Any, query: Query)
 
 
 def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
-    first = min(whisp.created_at for whisp in whisps).astimezone(zone)
-    last = max(whisp.created_at for whisp in whisps).astimezone(zone)
-    places = ", ".join(dict.fromkeys(str(whisp.channel) for whisp in whisps))
     try:
-        answer = input(
-            f"\nDelete {len(whisps)} messages from {places}, "
-            f"{first:%Y-%m-%d %H:%M} to {last:%Y-%m-%d %H:%M}? [y/N] "
-        )
+        answer = input(f"\n{serf.deletion_question(whisps, zone)} [y/N] ")
     except EOFError:
         return False
     return answer.strip().lower() in ("y", "yes")

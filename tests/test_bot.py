@@ -79,13 +79,13 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             await self.settle()
 
     async def test_delete_uses_its_arguments(self):
-        await self.say("¡delete me num 5 01212024")
+        await self.say("¡delete me num 5 01212024 -y")
         self.assertEqual(len(self.deleted), 5)
 
     async def test_delet_without_a_date_deletes_nothing(self):
         for line, answer in (
             ("¡delete", "Usage: ¡delete <me|users|everyone>"), ("¡delet", "Usage: ¡delet <me|users|everyone>"),
-            ("¡delete me now", "now needs a date"), ("¡delete me date", "date needs a date"),
+            ("¡delete me now -y", "now needs a date with -y"), ("¡delete me date", "date needs a date"),
             ("¡delete me num", "num needs a count"), ("¡delete mk 5", "Expected me, users or everyone"),
             ("¡delete me", "Expected num, now or date"), ("¡delete me 5", "Expected num, now or date"),
             ("¡delete me num 1212024", "num needs a count"), ("¡delete me num 5 6", "Bad date '6'"),
@@ -98,15 +98,78 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(answer, await self.reply(line))
         self.assertEqual(self.deleted, [])
 
+    async def ask(self, line, *answers):
+        """Type line, then answers as (content, author, channel); return what the bot sent."""
+        sent, late = [], START + timedelta(days=40)
+
+        def typed(n, content, author=ME, channel=None):
+            return discord.Message(state=self.state, channel=channel or self.dm,
+                                   data=message(late, author, DM, n, content=content))
+
+        async def send(_, content):
+            sent.append(content)
+            question = typed(len(sent), content)
+            # Discord echoes your own messages, sometimes after send() returns.
+            asyncio.get_running_loop().call_later(0.01, self.bot.dispatch, "message", question)
+            return question
+
+        with mock.patch.object(discord.abc.Messageable, "send", send):
+            await self.say(line)
+            self.assertEqual(self.deleted, [])
+            for n, answer in enumerate(answers, 100):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.bot.dispatch("message", typed(n, *answer))
+                    await self.settle()
+        base = discord.utils.time_snowflake(late)
+        cleaned = [m - base for m in self.deleted if m >= base]
+        deleted = [m for m in self.deleted if m < base]
+        self.deleted.clear()
+        return sent, cleaned, deleted
+
+    async def test_delete_asks_first(self):
+        mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
+        elsewhere = discord.DMChannel(me=self.bot.user, state=self.state,
+                                      data={"id": "701", "type": 1, "recipients": [user(PAL)]})
+        for answers, cleaned, deleted in (
+            ([("yes",)], [1, 100], mine[:-3:-1]), ([(" Y ",)], [1, 100], mine[:-3:-1]),
+            ([("no",)], [1, 100], []), ([("no",), ("yes",)], [1, 100], []),
+            ([("never mind",), ("yes",)], [1], []),  # not an answer, so it's kept
+            ([("¡which_connection",), ("yes",)], [1], []),
+            ([("yes", PAL), ("no",)], [1, 101], []), ([("yes", ME, elsewhere), ("no",)], [1, 101], []),
+            ([("yes", PAL), ("yes",)], [1, 101], mine[:-3:-1]),
+        ):
+            with self.subTest(answers):
+                sent, *rest = await self.ask("¡delete me num 2", *answers)
+                self.assertEqual(sent[0], "Delete 2 messages from Direct Message with u2, "
+                                          "2024-01-25 00:00 to 2024-01-25 02:00? (yes/no)")
+                self.assertEqual(rest, [cleaned, deleted])
+
+    async def test_delete_without_an_answer_deletes_nothing(self):
+        with mock.patch.object(bot, "CONFIRM_TIMEOUT", 0.15):
+            sent, _, _ = await self.ask("¡delete me now")
+            self.assertIn("Delete 50 messages", sent[0])
+            await asyncio.sleep(0.2)
+            await self.say("yes")
+        self.assertEqual(len(self.deleted), 1)  # the question
+        self.assertNotIn(self.deleted[0], [int(m["id"]) for m in self.history])
+
+    async def test_a_second_delete_cancels_the_first(self):
+        mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
+        _, _, deleted = await self.ask("¡delete me now", ("¡delete me num 1",), ("yes",))
+        self.assertEqual(deleted, mine[-1:])
+
+    async def test_delete_with_nothing_to_delete(self):
+        self.assertEqual(await self.reply("¡delete me date 01012020"), "No messages found")
+
     async def test_delete_newest_spares_the_command_itself(self):
         mine = [int(m["id"]) for m in self.history if m["author"]["id"] == ME]
         command = self.message("¡delete me num 2")
         self.history.append(message(START + timedelta(days=30), ME, DM))
         self.assertEqual(int(self.history[-1]["id"]), command.id)
-        await self.say("¡delete me num 2")
+        await self.say("¡delete me num 2 -y")
         self.assertEqual(self.deleted, mine[:-3:-1])
         self.deleted.clear()
-        await self.say("¡delete me num 2 oldest")
+        await self.say("¡delete me num 2 oldest -y")
         self.assertEqual(self.deleted, mine[:2])
 
     async def test_note_newest_with_a_format(self):
@@ -253,5 +316,5 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.reply(line), "Connected to My Home, no channel set")
         self.assertEqual((self.deleted, list(self.logs.rglob("*.json"))), ([], []))
         await self.reply("¡reset_connection")
-        await self.say("¡delete me num 5 01212024")  # not connected: where it's typed
+        await self.say("¡delete me num 5 01212024 -y")  # not connected: where it's typed
         self.assertEqual(len(self.deleted), 5)

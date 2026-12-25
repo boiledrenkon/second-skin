@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import logging
 import sys
 from functools import partial
@@ -9,10 +10,17 @@ from discord.ext import commands
 
 from src.core import chisel, serf
 from src.core.stone import FORMATS
-from src.util import Query, open_toml, resolve_query, resolve_user_token
+from src.util import (
+    Query,
+    open_toml,
+    resolve_query,
+    resolve_user_token,
+    resolve_zone,
+)
 
 MAX_GATEWAY_MESSAGE = 256 * 1024 * 1024  # bytes
 MAX_CHAT_MESSAGE = 2000  # characters
+CONFIRM_TIMEOUT = 60  # seconds
 USAGE = (
     "<me|users|everyone> <num COUNT [FROM [TO]] | now [FROM] | date FROM [TO]>"
     " [newest|oldest]"
@@ -217,7 +225,7 @@ class Core(commands.Cog):
         if channel is None:
             return None
         if not words:
-            extra = f" [{'|'.join(FORMATS)} ...]" if ctx.command is self.note else ""
+            extra = f" [{'|'.join(FORMATS)} ...]" if ctx.command is self.note else " [-y]"
             await ctx.send(f"Usage: ¡{ctx.invoked_with} {USAGE}{extra}")
             return None
         for word in words:
@@ -254,20 +262,54 @@ class Core(commands.Cog):
 
     @commands.command(aliases=["delet"])
     async def delete(self, ctx: commands.Context, *words: str) -> None:
+        ask = "-y" not in words
+        words = tuple(word for word in words if word != "-y")
         read = await self._read(ctx, words, newest=True)
         if read is None:
             return
         channel, query = read
-        if query.count is None and query.start is None:
-            # Nothing here asks first, unlike ./cli.
-            await ctx.send("now needs a date to delete from")
+        if not ask and query.count is None and query.start is None:
+            await ctx.send("now needs a date with -y")
             return
         # Its own Intern: a second command would otherwise redirect this one.
         intern = serf.Intern(self.bot.user)
         # before, so that the newest message isn't the command itself.
         intern.setup(query, channel, before=ctx.message.id)
         await intern.reap()
+        if not intern.whisp_cache:
+            await ctx.send("No messages found")
+            return
+        if ask and not await self._confirm(ctx, intern.whisp_cache):
+            return
         await intern.shred()
+
+    async def _confirm(self, ctx: commands.Context, whisps: list[Any]) -> bool:
+        """Ask in the channel. Anything but a yes from you, there and next, is a no."""
+        zone = resolve_zone(self.bot.config)
+        question = await ctx.send(f"{serf.deletion_question(whisps, zone)} (yes/no)")
+
+        def answers(message: discord.Message) -> bool:
+            return (
+                message.author.id == self.bot.user.id
+                and message.channel.id == ctx.channel.id
+                and message.id != question.id
+            )
+
+        try:
+            answer = await self.bot.wait_for(
+                "message", check=answers, timeout=CONFIRM_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            answer = None
+        word = answer.content.strip().lower() if answer else ""
+        # Left behind, these would be your newest messages. Anything else you
+        # wrote instead of answering stays.
+        for message in [question] + [answer] * (word in ("y", "yes", "n", "no")):
+            try:
+                await message.delete()
+            except discord.HTTPException as e:
+                print(f"Couldn't remove '{message.content}': {e}")
+        return word in ("y", "yes")
 
 
 def main() -> None:
