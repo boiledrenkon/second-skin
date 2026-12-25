@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import tempfile
 import time
 import unittest
@@ -16,11 +17,13 @@ from unittest import mock
 import discord
 from aiohttp import web
 
+from src import util
 from src.core import chisel, cli, serf
 
 ME, PAL, STRANGER = "1", "2", "3"
 GUILD = "500"
 GENERAL, NEWS, SECRET, FORUM, EMPTY, DM = "600", "601", "602", "603", "604", "700"
+GROUP_DM = "701"
 THREAD, OLD_THREAD, POST = "800", "801", "802"
 START = dt(2024, 1, 21, tzinfo=timezone.utc)
 CONFIG = {
@@ -52,9 +55,12 @@ def reply(data, status=200):
     )
 
 
-def page(messages, limit, before=None, after=None):
+def page(messages, limit, before=None, after=None, around=None):
     """What Discord returns: up to limit messages, newest first."""
     ordered = sorted(messages, key=lambda m: int(m["id"]))
+    if around is not None:  # the nearest ones, so not always the one asked for
+        nearest = sorted(ordered, key=lambda m: abs(int(m["id"]) - around))[:limit]
+        return sorted(nearest, key=lambda m: int(m["id"]), reverse=True)
     if after is not None:
         return [m for m in ordered if int(m["id"]) > after][:limit][::-1]
     return [m for m in ordered if before is None or int(m["id"]) < before][-limit:][::-1]
@@ -76,16 +82,20 @@ class FakeDiscord:
         self.fail_after = None  # history requests allowed before a 400
         self.history_calls = 0
         self.sent = []
+        self.searches = []
 
     def app(self):
         app = web.Application()
         app.router.add_get("/users/@me", self.me)
         app.router.add_get("/users/@me/guilds", self.guilds)
+        app.router.add_get("/users/@me/channels", self.dms)
         app.router.add_get("/guilds/{g}", self.guild)
         app.router.add_get("/guilds/{g}/channels", self.channels)
         app.router.add_get("/channels/{c}", self.channel)
         app.router.add_get("/channels/{c}/messages", self.history)
         app.router.add_get("/channels/{c}/threads/search", self.search_threads)
+        app.router.add_get("/guilds/{g}/messages/search", self.search)
+        app.router.add_get("/channels/{c}/messages/search", self.search)
         app.router.add_post("/channels/{c}/messages", self.send)
         app.router.add_delete("/channels/{c}/messages/{m}", self.delete)
         return app
@@ -125,6 +135,13 @@ class FakeDiscord:
     async def me(self, request):
         return reply(user(ME))
 
+    async def dms(self, request):
+        return reply([
+            {"id": DM, "type": 1, "recipients": [user(PAL)]},
+            {"id": GROUP_DM, "type": 3, "name": "the gang", "icon": None, "owner_id": ME,
+             "recipients": [user(PAL), user(STRANGER)]},
+        ])
+
     async def guilds(self, request):
         return reply([{"id": GUILD, "name": "My Home"}, {"id": "501", "name": "Another"}])
 
@@ -152,6 +169,27 @@ class FakeDiscord:
             return reply({"code": 0, "message": "boom"}, status=400)
         found = page(self.messages[channel], **{k: int(v) for k, v in request.query.items()})
         return reply(found)
+
+    async def search(self, request):
+        """Like Discord: every word has to match, and results don't name their server."""
+        query = request.query
+        self.searches.append(query)
+        if "c" in request.match_info:
+            channels = [request.match_info["c"]]
+        else:
+            channels = query.getall("channel_id", None) or [c for c in self.messages if c != DM]
+        low, high = int(query.get("min_id", 0)), int(query.get("max_id", 1 << 63))
+        found = [
+            m for c in channels for m in self.messages[c]
+            if all(word in m["content"].lower() for word in query["content"].lower().split())
+            and m["author"]["id"] in query.getall("author_id", [ME, PAL, STRANGER])
+            and low < int(m["id"]) < high
+        ]
+        found.sort(key=lambda m: int(m["id"]), reverse=query.get("sort_order") != "asc")
+        hits = found[:int(query["limit"])]
+        threads = {m["channel_id"] for m in hits} & set(self.threads)
+        return reply({"messages": [[m] for m in hits], "total_results": len(found),
+                      "threads": [self._thread(t) for t in threads], "members": []})
 
     async def send(self, request):
         body = await request.json()
@@ -212,7 +250,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         out = io.StringIO()
         prompt = mock.Mock(side_effect=EOFError if answer is None else [answer])
         with contextlib.redirect_stdout(out), mock.patch("builtins.input", prompt):
-            await cli.run(cli.build_parser().parse_args(["me", *line.split()]))
+            await cli.run(cli.build_parser().parse_args(["me", *shlex.split(line)]))
         self.prompt = prompt
         return out.getvalue()
 
@@ -512,8 +550,153 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("No messages found", await self.cli("delete me now -c 604"))
 
     async def test_sendto(self):
-        await self.cli("sendto -s home hello there")
+        out = await self.cli("sendto -s home hello there")
         self.assertEqual(self.discord.sent, [(GENERAL, "hello there")])
+        self.assertRegex(out, rf"^https://discord.com/channels/{GUILD}/{GENERAL}/\d+\n$")
+
+    def links(self, channel, author=ME):
+        guild = "@me" if channel == DM else GUILD
+        return [f"https://discord.com/channels/{guild}/{channel}/{m['id']}"
+                for m in self.discord.messages[channel] if m["author"]["id"] == author]
+
+    async def test_delete_links_deletes_exactly_those(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2))
+        gone = [*self.links(GENERAL)[3:5], self.links(THREAD)[0], self.links(DM)[1]]
+        places = (GENERAL, THREAD, DM)
+        before = [set(self.ids(place)) for place in places]
+        out = await self.cli(f"delete-links {' '.join(gone)} {gone[0]} -y")
+        self.prompt.assert_not_called()
+        self.assertIn("Deleted 4, skipped 0", out)
+        removed = [ids - set(self.ids(place)) for ids, place in zip(before, places)]
+        wanted = [int(link.rsplit("/", 1)[1]) for link in gone]
+        self.assertEqual(removed, [set(wanted[:2]), {wanted[2]}, {wanted[3]}])
+
+    async def test_delete_links_refuses_other_peoples_messages(self):
+        links = [*self.links(GENERAL)[:2], self.links(GENERAL, PAL)[0]]
+        with self.assertRaisesRegex(ValueError, "Not your message"):
+            await self.cli(f"delete-links {' '.join(links)} -y")
+        self.assertEqual(self.count(), 500)
+
+    async def test_delete_links_needs_a_yes(self):
+        link = self.links(GENERAL)[0]
+        for answer in ("n", None):
+            await self.cli(f"delete-links {link}", answer=answer)
+            self.prompt.assert_called_once()
+        self.assertEqual(self.count(), 500)
+        await self.cli(f"delete-links {link}", answer="y")
+        self.assertEqual(self.count(), 499)
+
+    async def test_delete_links_can_be_repeated(self):
+        first, second = self.links(GENERAL)[:2]
+        await self.cli(f"delete-links {first} -y")
+        out = await self.cli(f"delete-links {first} {second} -y")
+        self.assertIn("Not found", out)
+        self.assertIn("Deleted 1, skipped 0", out)
+        self.assertIn("No messages found", await self.cli(f"delete-links {first} -y"))
+        self.assertEqual(self.count(), 498)
+
+    async def test_delete_links_checks_every_link_first(self):
+        good = self.links(GENERAL)[0]
+        for bad in ("123", good.rsplit("/", 1)[0], f"{good}/1", good.replace("discord", "example")):
+            with mock.patch.object(discord.Client, "login") as login:
+                with self.assertRaisesRegex(ValueError, "Not a message link"):
+                    await self.cli(f"delete-links {good} {bad} -y")
+                login.assert_not_called()
+
+    async def test_saved_links_delete_only_what_was_saved(self):
+        out = await self.cli("note me num 3 --newest -s home --format full-list")
+        saved = json.loads(Path(out.split()[-1]).read_text())
+        late = message(START + timedelta(hours=600), ME, GENERAL, 7)
+        self.discord.messages[GENERAL].append(late)
+        await self.cli(f"delete-links {' '.join(m['jump_url'] for m in saved)} -y")
+        self.assertEqual(self.count(), 501 - 3)
+        self.assertIn(int(late["id"]), self.ids())
+        self.assertFalse({m["message_id"] for m in saved} & set(self.ids()))
+
+    def say(self, channel, hour, text, author=ME):
+        m = message(START + timedelta(hours=hour), author, channel, 50, content=text)
+        self.discord.messages[channel].append(m)
+        self.discord.messages[channel].sort(key=lambda m: int(m["id"]))
+        guild = "@me" if channel == DM else GUILD
+        return f"https://discord.com/channels/{guild}/{channel}/{m['id']}"
+
+    async def test_search_prints_matches_and_saves_nothing(self):
+        self.discord.add_thread(THREAD, GENERAL, [])
+        first = self.say(GENERAL, 30, "Acme is\nthe worst")
+        second = self.say(THREAD, 40, "left acme")
+        theirs = self.say(NEWS, 50, "acme news", author=PAL)
+        dm = self.say(DM, 60, "acme again")
+        self.assertEqual(await self.cli("search acme me now -g home"),
+                         f"{second}\t2024-01-22 16:00\tu1\tleft acme\n"
+                         f"{first}\t2024-01-22 06:00\tu1\tAcme is the worst\n")
+        for line, links in (
+            ("search acme everyone now -g home --oldest", [first, second, theirs]),
+            ("search acme users now -g home", [theirs]),
+            ("search acme everyone num 1 -g home", [theirs]),
+            ("search 'worst acme' everyone now -s home", [first]),
+            ("search acme me now -c 700", [dm]),
+            ("search acme me date 01222024 -g home", [second, first]),
+            ("search acme me date 01222024 01222024-1600 -g home", [first]),
+            ("search acme me now 01222024-1600 -g home", [second]),
+        ):
+            with self.subTest(line):
+                out = await self.cli(line)
+                self.assertEqual([row.split("\t")[0] for row in out.splitlines()], links)
+        self.assertEqual(await self.cli("search nothing me now -g home"), "No messages found\n")
+        self.assertFalse(self.logs.exists())
+
+    async def test_search_reads_every_page(self):
+        out = await self.cli("search msg me now -s home")
+        links = [row.split("\t")[0] for row in out.splitlines()]
+        self.assertEqual(links, self.links(GENERAL)[::-1])
+        self.assertEqual(len(self.discord.searches), 7)  # 166 messages, 25 at a time
+        out = await self.cli("search msg me num 30 -s home --oldest")
+        self.assertEqual([row.split("\t")[0] for row in out.splitlines()], self.links(GENERAL)[:30])
+
+    async def test_search_needs_text(self):
+        with self.assertRaisesRegex(ValueError, "needs some text"):
+            await self.cli("search ' ' me now -s home")
+
+    async def test_found_messages_can_be_saved_and_deleted(self):
+        self.discord.add_thread(THREAD, GENERAL, [])
+        links = [self.say(GENERAL, 30, "acme one"), self.say(THREAD, 40, "acme two")]
+        out = await self.cli("search acme me now -g home")
+        found = " ".join(row.split("\t")[0] for row in out.splitlines())
+        out = await self.cli(f"note-links {found} --format list full-list")
+        paths = [Path(line) for line in out.splitlines()]
+        self.assertEqual({path.parent for path in paths}, {self.logs / "me/Home"})
+        simple, full = (json.loads(path.read_text()) for path in paths)
+        self.assertEqual({m["content"] for m in simple}, {"acme one", "acme two"})
+        self.assertEqual({m["jump_url"] for m in full}, set(links))
+        self.assertEqual({m["channel"] for m in full}, {"general", "thread800"})
+        self.assertEqual(self.partial(), [])
+        self.assertIn("Deleted 2, skipped 0", await self.cli(f"delete-links {found} -y"))
+
+    async def test_note_links_folders_and_missing_messages(self):
+        mine, theirs = self.links(GENERAL)[0], self.links(GENERAL, PAL)[0]
+        gone = mine.rsplit("/", 1)[0] + "/1"
+        out = await self.cli(f"note-links {theirs} {gone} {mine} {mine}")
+        self.assertIn("Not found: 1 in general", out)
+        path = Path(out.splitlines()[-1])
+        self.assertEqual(path.parent, self.logs / "me/Home/general")
+        ids = [m["message_id"] for m in json.loads(path.read_text())]
+        self.assertEqual(ids, sorted(int(link.rsplit("/", 1)[1]) for link in (mine, theirs)))
+        out = await self.cli(f"note-links {mine} {self.links(DM)[0]}")
+        self.assertEqual(Path(out.splitlines()[-1]).parent, self.logs / "me")
+        self.assertEqual(await self.cli(f"note-links {gone}"),
+                         "Not found: 1 in general\nNo messages found\n")
+
+    async def test_dms(self):
+        self.assertEqual(await self.cli("dms"), f"{DM}\tu{PAL}\n{GROUP_DM}\tthe gang\n")
+
+    def test_unknown_account_lists_names_but_not_tokens(self):
+        tokens = {"tokens": {"mine": "s3cret", "blank": ""}}
+        with mock.patch.object(util, "open_toml", lambda _: tokens):
+            self.assertEqual(util.resolve_user_token("mine"), "s3cret")
+            for name in ("other", "blank"):
+                with self.assertRaises(ValueError) as raised:
+                    util.resolve_user_token(name)
+                self.assertRegex(str(raised.exception), "Accounts: mine$")
 
     async def test_servers_lists_all_and_marks_configured_ones(self):
         self.assertEqual(await self.cli("servers"), "501\tAnother\n500\tMy Home\t(home)\n")

@@ -29,12 +29,14 @@ Then fill in `src/tokens.toml` and `src/config.toml` (see
   channel, prefixed with `¡` (inverted exclamation mark).
 - `./cli <username> <command>` runs one command from the terminal, with Discord
   closed.
+- An AI agent opened in this folder runs `./cli` for you (see [Agents](#agents)).
 
 `<username>` is a key under `[tokens]` in `src/tokens.toml`.
 
 - **Collection (`note`)** — scrape messages and write them to disk as JSON.
 - **Deletion (`delete`)** — scrape your matching messages and delete them one by
   one.
+- **Search (`search`)** — find messages by their words, to read, save or delete.
 
 The code is in `src/core`. Dependencies are in `pyproject.toml`, with exact versions
 in `uv.lock`.
@@ -70,6 +72,7 @@ pal = 123456789012345678
 ## Which messages
 
 `note` and `delete` take the same `<who>` and `<how>` in the terminal and in Discord.
+`search`, in the terminal only, takes them too.
 
 First **whose**, `<who>`:
 
@@ -110,9 +113,13 @@ All commands start with `./cli <username>`.
 | --- | --- |
 | `servers` | List your servers, with ids. |
 | `channels <server>` | List a server's text channels, with ids. |
+| `dms` | List your DMs and group DMs, with ids. |
 | `note <who> <how> <where> [--newest] [--format ...]` | Save messages. On a channel, also saves its threads. |
+| `note-links <link...> [--format ...]` | Save exactly these messages, by their Discord message links. |
+| `search <text> <who> <how> <where> [--oldest]` | Print messages containing these words, newest first, with links. Saves nothing. Uses Discord's search, which can miss some. |
 | `delete <who> <how> <where> [--oldest] [-y]` | Delete your own messages (`<who>` is always `me`). Asks first; `-y` skips that. On a channel, leaves its threads alone. |
-| `sendto <where> <text...>` | Send a message, without asking first. |
+| `delete-links <link...> [-y]` | Delete exactly these messages of yours, by their links (`jump_url` in the `full` formats). Asks first; `-y` skips that. |
+| `sendto <where> <text...>` | Send a message, without asking first. Prints its link. |
 
 See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
 for `--format`. `<where>` is one of:
@@ -123,7 +130,9 @@ for `--format`. `<where>` is one of:
 | `-c <id>` | a channel, thread or DM |
 | `-g <server>` | a whole server, by its name in `config.toml` or its id, including its threads and forum posts (not for `sendto`) |
 
-`delete` starts from your newest message and `note` from the oldest; `--oldest` and
+Ids work without an entry in `config.toml`. `servers`, `channels` and `dms` list them.
+
+`delete` and `search` start from the newest message and `note` from the oldest; `--oldest` and
 `--newest` change that. Exports are in date order either way.
 
 `delete` skips messages Discord won't delete, such as those in archived threads.
@@ -151,6 +160,21 @@ prefixed with `¡`.
 See [Which messages](#which-messages) for `<who>` and `<how>`, and [Formats](#formats)
 for `format`. `¡delete me now -y` needs a date.
 
+## Agents
+
+Open any agent that can run commands (Claude Code, Codex, Cursor...) in this folder and ask:
+
+- "Save my DMs with pal from last year."
+- "What did we decide about the trip in myserver?"
+- "Collect what people said about the trip in myserver and save it."
+- "Find everything I wrote about my old job and delete it."
+
+[`AGENTS.md`](AGENTS.md) tells it how. It asks before deleting or sending only if your
+request leaves something open. That is an instruction, not a lock: to approve every command
+yourself, keep your agent's own command approval on.
+
+> ⚠️ Messages the agent reads, including other people's, are sent to its AI provider.
+
 ## Examples
 
 In the terminal:
@@ -160,6 +184,7 @@ In the terminal:
 | `./cli myaccount note everyone date 01212024 -s myserver` | Save one day of a server's `gen` channel. |
 | `./cli myaccount note users now 01212024 -g myserver` | Save the listed users' messages since 21 Jan 2024, whole server. |
 | `./cli myaccount note everyone num 50 --newest -s myserver` | Save the latest 50 messages. |
+| `./cli myaccount search "old job" me now -g myserver` | Find your messages with both words, whole server. |
 | `./cli myaccount delete me num 1 -c 1234567890` | Delete your latest message in one channel. |
 | `./cli myaccount delete me date 01212024 01252024 -s myserver` | Delete your messages from 21 to 25 Jan 2024. |
 | `./cli myaccount sendto -s myserver hello there` | Send "hello there". |
