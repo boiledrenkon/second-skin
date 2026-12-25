@@ -1,6 +1,6 @@
-<h1 align="center"><img src="assets/logo.svg" width="100" align="center" alt=""> Second Skin</h1>
+<h1 align="center"><img src="assets/logo.svg" width="260" alt="Second Skin"></h1>
 
-<p align="center">A personal Discord <b>self-bot</b> for archiving and deleting your own message history.</p>
+<p align="center"><b>Second Skin</b> is a personal Discord <b>self-bot</b> for archiving and deleting your own message history.</p>
 
 > ⚠️ **Self-bots violate the [Discord Terms of Service](https://discord.com/terms)
 > and can get your account banned.** This is a personal research tool. Use it on
