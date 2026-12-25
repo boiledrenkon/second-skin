@@ -1,17 +1,48 @@
 import argparse
+import asyncio
+import logging
 import sys
+from functools import partial
 from typing import Any, Optional
 
+import discord
 from discord.ext import commands
 
 from src.core import chisel, serf
-from src.util import open_toml, resolve_input, resolve_user_token, resolve_users
+from src.core.stone import FORMATS
+from src.util import (
+    Query,
+    open_toml,
+    resolve_query,
+    resolve_user_token,
+    resolve_zone,
+)
+
+MAX_GATEWAY_MESSAGE = 256 * 1024 * 1024  # bytes
+MAX_CHAT_MESSAGE = 2000  # characters
+CONFIRM_TIMEOUT = 60  # seconds
+USAGE = (
+    "<me|users|everyone> <num COUNT [FROM [TO]] | now [FROM] | date FROM [TO]>"
+    " [newest|oldest]"
+)
 
 
 def location(server: dict) -> str:
-    cname = str(server.get("channel"))
-    sname = str(server.get("server"))
-    return f"{cname}::{sname}"
+    channel, guild = server.get("channel"), server.get("server")
+    if channel is None:
+        return f"{guild}, no channel set"
+    return f"{channel}::{guild}" if guild else str(channel)
+
+
+def pages(lines: list[str]) -> list[str]:
+    """Join lines into as few chat messages as they fit in."""
+    joined: list[str] = []
+    for line in lines:
+        if joined and len(joined[-1]) + 1 + len(line) <= MAX_CHAT_MESSAGE:
+            joined[-1] += f"\n{line}"
+        else:
+            joined.append(line)
+    return joined
 
 
 class MessageCollector(commands.Bot):
@@ -20,201 +51,283 @@ class MessageCollector(commands.Bot):
             command_prefix="¡",
             self_bot=True,
             help_command=None,
-            intents=None,
+            chunk_guilds_at_startup=False,  # member lists aren't used
+        )
+        # Discord's first message lists every server you're in. Over the default
+        # 4 MB, the connection drops and retries forever without an error.
+        self.http.ws_connect = partial(
+            self.http.ws_connect, max_message_size=MAX_GATEWAY_MESSAGE
         )
         self.account = account  # name in tokens.toml
         # Operational state — populated in on_ready (needs self.user to exist)
-        self.intern: Optional[serf.Intern] = None
         self.config: Any = None
         self.server: Optional[dict] = None
-        self.setup_commands()
 
-    def setup_commands(self) -> None:
-        registry = [
-            # config
-            (self.reset_cfg, "reset_cfg"),
-            # channel / server connection
-            (self.which_channel, "which_channel"),
-            (self.set_channel, "set_channel"),
-            (self.reset_channel, "reset_channel"),
-            (self.sendto, "sendto"),
-            # collection
-            (self.note, "note"),
-            (self.nott, "nott"),
-            (self.delete, "delete"),
-            (self.delet, "delet"),
-        ]
-        for fn, cmd_name in registry:
-            self.add_command(commands.Command(fn, name=cmd_name))
+    async def setup_hook(self) -> None:
+        await self.add_cog(Core(self))
 
     # ------------------------------------------------------------------
     # LIFECYCLE / EVENTS
     # ------------------------------------------------------------------
     def init_state(self) -> None:
-        self.intern = serf.Intern(self.user)
-        self.config = open_toml("servers")
+        self.config = open_toml("config")
         self.server = None
 
     async def on_ready(self) -> None:
         self.init_state()
         print("Online")
 
+
+class Core(commands.Cog):
+    def __init__(self, bot: MessageCollector) -> None:
+        self.bot = bot
+
     # ------------------------------------------------------------------
     # CONFIG
     # ------------------------------------------------------------------
+    @commands.command()
     async def reset_cfg(self, ctx: commands.Context) -> None:
-        self.config = open_toml("servers")
+        self.bot.config = open_toml("config")
 
     # ------------------------------------------------------------------
     # CHANNEL / SERVER CONNECTION
     # ------------------------------------------------------------------
-    async def which_channel(self, ctx: commands.Context, flag: Optional[str] = None) -> None:
-        if self.server is not None:
-            await ctx.send(f"Now connected to: {location(self.server)}")
+    @commands.command()
+    async def which_connection(self, ctx: commands.Context) -> None:
+        if self.bot.server is not None:
+            await ctx.send(f"Now connected to: {location(self.bot.server)}")
         else:
             await ctx.send("Not connected currently")
-            if flag == "l":
-                channels = "\n".join(f"{srv}" for srv in self.config.get("servers"))
-                await ctx.send(f"list: \n{channels}")
 
-    async def set_channel(self, ctx: commands.Context, server: str) -> None:
-        entry = self.config.get("servers", {}).get(server)
-        if entry is not None:
-            channel = self.get_channel(entry.get("gen"))
-            if channel is None:
-                # Connecting anyway would make ¡delet act on the current channel.
-                await ctx.send(f"No access to {server}'s channel")
+    @commands.command(name="list")
+    async def list_(self, ctx: commands.Context, *options: str) -> None:
+        """¡list [servers | channels] [here]"""
+        unknown = set(options) - {"servers", "channels", "here"}
+        if unknown:
+            await ctx.send(f"Unknown option: {', '.join(sorted(unknown))}")
+            return
+        guild = self.bot.server.get("server") if self.bot.server else None
+        if "channels" in options:
+            guild = guild or ctx.guild
+            if guild is None:
+                await ctx.send("Set a server first")
                 return
-            self.server = {
-                "channel": channel,
-                "server": self.get_guild(entry.get("id")),
-            }
-            await ctx.send(f"Now connected to: {location(self.server)}")
+        elif "servers" in options:
+            guild = None
+        if guild is None:
+            lines = serf.server_lines(self.bot.guilds, self.bot.config)
         else:
-            await ctx.send("Channel not found")
+            lines = serf.channel_lines(guild)
+        if "here" not in options:
+            print("\n".join(lines))  # only you can see the terminal
+            return
+        for page in pages(lines):
+            await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
 
-    async def reset_channel(self, ctx: commands.Context) -> None:
-        if self.server is not None:
-            await ctx.send(f"Disconnecting from: {location(self.server)}")
-        self.server = None
+    def _find_server(self, where: str) -> Optional[discord.Guild]:
+        """A server by its name in config.toml, its name in Discord, or its id."""
+        entry = self.bot.config.get("servers", {}).get(where)
+        if entry:
+            return self.bot.get_guild(int(entry["id"]))
+        for guild in self.bot.guilds:
+            if where.lower() == guild.name.lower() or where == str(guild.id):
+                return guild
+        return None
 
+    async def _find_channels(self, ctx: commands.Context, where: str) -> list[Any]:
+        """Channels and threads matching a name, #mention or id.
+
+        Names are looked up in the connected server, or else the one you're in.
+        """
+        guild = self.bot.server.get("server") if self.bot.server else ctx.guild
+        if guild is not None:
+            name = where.removeprefix("#").lower()
+            for group in (guild.channels, guild.threads):
+                found = [
+                    channel
+                    for channel in group
+                    if channel.name.lower() == name
+                    and isinstance(channel, discord.abc.Messageable)
+                ]
+                if found:
+                    return found
+        channel_id = where.strip("<#>")
+        if not channel_id.isdigit():
+            return []
+        channel = self.bot.get_channel(int(channel_id))
+        if channel is None:  # e.g. an archived thread
+            try:
+                channel = await self.bot.fetch_channel(int(channel_id))
+            except (discord.Forbidden, discord.NotFound, discord.InvalidData):
+                return []
+        return [channel] if isinstance(channel, discord.abc.Messageable) else []
+
+    @commands.command()
+    async def set_server(self, ctx: commands.Context, *, where: str = "") -> None:
+        guild = self._find_server(where) if where else ctx.guild
+        if guild is None:
+            await ctx.send(f"Server not found: {where}" if where else "Not in a server")
+            return
+        self.bot.server = {"channel": None, "server": guild}
+        await ctx.send(f"Now connected to: {location(self.bot.server)}")
+
+    @commands.command()
+    async def set_channel(self, ctx: commands.Context, *, where: str = "") -> None:
+        found = await self._find_channels(ctx, where) if where else [ctx.channel]
+        if len(found) != 1:
+            # Connecting anyway would make ¡delet act on the wrong channel.
+            problem = "Several channels match" if found else "Channel not found:"
+            await ctx.send(f"{problem} {where}")
+            return
+        [channel] = found
+        self.bot.server = {"channel": channel, "server": getattr(channel, "guild", None)}
+        await ctx.send(f"Now connected to: {location(self.bot.server)}")
+
+    @commands.command()
+    async def reset_connection(self, ctx: commands.Context) -> None:
+        if self.bot.server is not None:
+            await ctx.send(f"Disconnecting from: {location(self.bot.server)}")
+        self.bot.server = None
+
+    @commands.command()
     async def sendto(self, ctx: commands.Context, *args) -> None:
-        if self.server is not None:
-            channel = self.server.get("channel")
-            await channel.send(" ".join(args))
-        else:
+        if self.bot.server is None:
             await ctx.send("Not connected currently")
+            return
+        channel = await self._target_channel(ctx)
+        if channel is not None:
+            await channel.send(" ".join(args))
 
     # ------------------------------------------------------------------
     # COLLECTION
     # ------------------------------------------------------------------
-    def _target_channel(self, ctx: commands.Context) -> Any:
-        if self.server is not None and self.server.get("channel") is not None:
-            return self.server.get("channel")
-        return ctx.channel
+    async def _target_channel(self, ctx: commands.Context) -> Any:
+        """The connected channel, or the current one if not connected.
 
-    async def note(
-        self,
-        ctx: commands.Context,
-        collect_flags: str = "an",
-        start_date: str = "09102023",
-        target: Optional[str] = None,
-        form_key: int = 1,
-    ) -> None:
-        await self.nott(ctx, collect_flags, start_date, target, form_key)
+        None, after saying so, if only a server is set: falling back to the
+        current channel could delete from somewhere unexpected.
+        """
+        if self.bot.server is None:
+            return ctx.channel
+        channel = self.bot.server.get("channel")
+        if channel is None:
+            await ctx.send(f"Connected to {location(self.bot.server)}")
+        return channel
 
-    async def nott(
-        self,
-        ctx: commands.Context,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str] = None,
-        form_key: int = 1,
-    ) -> None:
-        start, count = resolve_input(start_date, target)
-        channel = self._target_channel(ctx)
-        users = resolve_users(self.config)
-        listed = sorted(users) if collect_flags[:1] == "g" else None
-        place = f"channel {channel.id}"
-        run = [self.user.id, collect_flags, str(start), count, place, listed]
-        # Not self.intern: a second command would redirect this collection.
-        intern = serf.Intern(self.user)
-        intern.setup(collect_flags, channel, start, count, users)
-        folder = chisel.shelf(self.account, channel)
-        with chisel.Ledger(form_key, run, folder) as ledger:
-            left = count
-            if collect_flags[1] == "k":
-                left = count - ledger.count
-                if left < 1:
-                    return
-            cursor = ledger.cursors.get(channel.id)
-            intern.setup(collect_flags, channel, start, left, users, cursor)
-            async for last, basket in intern.pages():
-                ledger.add(channel.id, last, basket)
+    async def _read(
+        self, ctx: commands.Context, words: tuple[str, ...], newest: bool
+    ) -> Optional[tuple[Any, Query]]:
+        """The channel and messages a command is for.
 
-    async def delete(
-        self,
-        ctx: commands.Context,
-        collect_flags: str = "mn",
-        start_date: str = "01282024",
-        target: Optional[str] = None,
-    ) -> None:
-        await self.delet(ctx, collect_flags, start_date, target)
-
-    async def delet(
-        self,
-        ctx: commands.Context,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str] = None,
-    ) -> None:
-        self._setup_intern(ctx, collect_flags, start_date, target)
+        None, after saying what's wrong, if its arguments can't be used.
+        """
+        channel = await self._target_channel(ctx)
+        if channel is None:
+            return None
+        if not words:
+            extra = f" [{'|'.join(FORMATS)} ...]" if ctx.command is self.note else " [-y]"
+            await ctx.send(f"Usage: ¡{ctx.invoked_with} {USAGE}{extra}")
+            return None
+        for word in words:
+            if word in ("newest", "oldest"):
+                newest = word == "newest"
+        words = tuple(word for word in words if word not in ("newest", "oldest"))
         try:
-            await self.intern.reap()
-            await self.intern.shred()
-        finally:
-            self.intern.reset()
+            return channel, resolve_query(words, self.bot.config, newest)
+        except ValueError as e:
+            await ctx.send(str(e))
+            return None
 
-    def _setup_intern(
-        self,
-        ctx: commands.Context,
-        collect_flags: str,
-        start_date: str,
-        target: Optional[str],
-    ) -> None:
-        start, count = resolve_input(start_date, target)
-        self.intern.setup(
-            collect_flags,
-            self._target_channel(ctx),
-            start,
-            count,
-            resolve_users(self.config),
-        )
+    @commands.command(aliases=["nott"])
+    async def note(self, ctx: commands.Context, *words: str) -> None:
+        formats = [word for word in words if word in FORMATS] or ["list"]
+        words = tuple(word for word in words if word not in FORMATS)
+        read = await self._read(ctx, words, newest=False)
+        if read is None:
+            return
+        channel, query = read
+        run = [self.bot.user.id, f"channel {channel.id}", *map(str, query)]
+        places = await serf.with_threads(self.bot, channel, query.start)
+        folder = chisel.shelf(self.bot.account, channel)
+        with chisel.Ledger(formats, run, folder) as ledger:
+            await serf.sweep(
+                self.bot.user,
+                places,
+                query,
+                ledger.add,
+                ledger,
+                required=channel,
+                before=ctx.message.id,
+            )
+
+    @commands.command(aliases=["delet"])
+    async def delete(self, ctx: commands.Context, *words: str) -> None:
+        ask = "-y" not in words
+        words = tuple(word for word in words if word != "-y")
+        read = await self._read(ctx, words, newest=True)
+        if read is None:
+            return
+        channel, query = read
+        if not ask and query.count is None and query.start is None:
+            await ctx.send("now needs a date with -y")
+            return
+        # Its own Intern: a second command would otherwise redirect this one.
+        intern = serf.Intern(self.bot.user)
+        # before, so that the newest message isn't the command itself.
+        intern.setup(query, channel, before=ctx.message.id)
+        await intern.reap()
+        if not intern.whisp_cache:
+            await ctx.send("No messages found")
+            return
+        if not ask:
+            await self._tidy(ctx.message)
+        elif not await self._confirm(ctx, intern.whisp_cache):
+            return
+        await intern.shred()
+
+    async def _tidy(self, *messages: discord.Message) -> None:
+        """Remove a finished command's messages, or they'd be your newest ones."""
+        for message in messages:
+            try:
+                await message.delete()
+            except discord.HTTPException as e:
+                print(f"Couldn't remove '{message.content}': {e}")
+
+    async def _confirm(self, ctx: commands.Context, whisps: list[Any]) -> bool:
+        """Ask in the channel. Anything but a yes from you, there and next, is a no."""
+        zone = resolve_zone(self.bot.config)
+        question = await ctx.send(f"{serf.deletion_question(whisps, zone)} (yes/no)")
+
+        def answers(message: discord.Message) -> bool:
+            return (
+                message.author.id == self.bot.user.id
+                and message.channel.id == ctx.channel.id
+                and message.id != question.id
+            )
+
+        try:
+            answer = await self.bot.wait_for(
+                "message", check=answers, timeout=CONFIRM_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            answer = None
+        word = answer.content.strip().lower() if answer else ""
+        # Anything else you wrote instead of answering stays.
+        answered = word in ("y", "yes", "n", "no")
+        await self._tidy(ctx.message, question, *[answer] * answered)
+        return word in ("y", "yes")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="run")
     parser.add_argument("user", help="account name from src/tokens.toml")
-    parser.add_argument(
-        "-x",
-        "--experimental",
-        action="store_true",
-        help="also load src/experimental",
-    )
     args = parser.parse_args()
 
     try:
         token = resolve_user_token(args.user)
+        open_toml("config")  # if it's missing, say so before connecting
         client = MessageCollector(args.user)
-        if args.experimental:
-            # Imported here so the core bot runs without the AI dependencies.
-            try:
-                from src.experimental.cog import Experimental
-            except ModuleNotFoundError as e:
-                sys.exit(f"Missing {e.name}: run ./install --experimental")
-
-            client.add_cog(Experimental(client))
-        client.run(token, bot=False)
+        client.run(token, log_level=logging.WARNING)
     except Exception as e:
         print(f"Error starting bot: {e}")
         sys.exit(1)
