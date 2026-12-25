@@ -20,7 +20,7 @@ from tests.test_cli import (
     CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, user,
 )
 
-CORE = {"reset_cfg", "which_connection", "set_server", "set_channel", "reset_connection", "sendto",
+CORE = {"list", "reset_cfg", "which_connection", "set_server", "set_channel", "reset_connection", "sendto",
         "note", "nott", "delete", "delet"}
 EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat", "where", "diagnostic"}
 
@@ -193,6 +193,36 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(line):
                     self.assertEqual(await self.reply(line), answer)
                     self.assertIs(self.bot.server, old)
+
+    async def listed(self, line):
+        """What a command prints in the terminal, checking that it sends nothing."""
+        out = io.StringIO()
+        with mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()) as send, \
+             contextlib.redirect_stdout(out):
+            self.bot.dispatch("message", self.message(line))
+            await self.settle()
+        send.assert_not_awaited()
+        return out.getvalue().rstrip("\n")
+
+    async def test_list(self):
+        self.home("general", "news")
+        servers = f"{GUILD}\tMy Home\t(home)"
+        channels = "600\tgeneral\n    800\tthread800\n601\tnews"
+        self.assertEqual(await self.listed("¡list"), servers)
+        self.assertEqual(await self.reply("¡list here"), servers)
+        self.assertEqual(await self.reply("¡list channels"), "Set a server first")
+        self.assertEqual(await self.reply("¡list all"), "Unknown option: all")
+        await self.reply("¡set_server home")
+        self.assertEqual(await self.listed("¡list"), channels)
+        self.assertEqual(await self.reply("¡list channels here"), channels)
+        self.assertEqual(await self.listed("¡list servers"), servers)
+
+    def test_long_lists_are_split_between_lines(self):
+        lines = [f"{n}\t{'x' * 90}" for n in range(100)]
+        joined = bot.pages(lines)
+        self.assertLessEqual(max(map(len, joined)), 2000)
+        self.assertEqual("\n".join(joined).split("\n"), lines)
+        self.assertEqual(bot.pages([]), [])
 
     async def test_a_server_without_a_channel_does_nothing(self):
         self.home("general")

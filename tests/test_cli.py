@@ -72,6 +72,7 @@ class FakeDiscord:
     def app(self):
         app = web.Application()
         app.router.add_get("/users/@me", self.me)
+        app.router.add_get("/users/@me/guilds", self.guilds)
         app.router.add_get("/guilds/{g}", self.guild)
         app.router.add_get("/guilds/{g}/channels", self.channels)
         app.router.add_get("/channels/{c}", self.channel)
@@ -115,6 +116,9 @@ class FakeDiscord:
 
     async def me(self, request):
         return reply(user(ME))
+
+    async def guilds(self, request):
+        return reply([{"id": GUILD, "name": "My Home"}, {"id": "501", "name": "Another"}])
 
     async def guild(self, request):
         return reply({"id": GUILD, "name": "Home", "roles": [], "emojis": [],
@@ -494,6 +498,9 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
     async def test_sendto(self):
         await self.cli("sendto -s home hello there")
         self.assertEqual(self.discord.sent, [(GENERAL, "hello there")])
+
+    async def test_servers_lists_all_and_marks_configured_ones(self):
+        self.assertEqual(await self.cli("servers"), "501\tAnother\n500\tMy Home\t(home)\n")
 
     async def test_channels_lists_only_text_channels(self):
         out = await self.cli("channels home")

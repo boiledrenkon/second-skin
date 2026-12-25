@@ -181,6 +181,26 @@ class Intern:
         return len(whisps) - skipped, skipped
 
 
+def server_lines(guilds: Collection[Any], config: dict) -> list[str]:
+    """Servers as "id, name", plus any name they have in servers.toml."""
+    names = {int(s["id"]): name for name, s in config.get("servers", {}).items()}
+    return [
+        f"{guild.id}\t{guild.name}" + (f"\t({names[guild.id]})" if guild.id in names else "")
+        for guild in sorted(guilds, key=lambda guild: guild.name.lower())
+    ]
+
+
+def channel_lines(guild: discord.Guild) -> list[str]:
+    """A server's channels you can read as "id, name", with active threads indented."""
+    lines = []
+    for channel in guild.text_channels + guild.forums:
+        if guild.me and not channel.permissions_for(guild.me).read_messages:
+            continue
+        lines.append(f"{channel.id}\t{channel}")
+        lines += [f"    {thread.id}\t{thread}" for thread in channel.threads]
+    return lines
+
+
 async def threads(
     client: discord.Client, channel: Any, start: Optional[dt] = None
 ) -> list[Any]:

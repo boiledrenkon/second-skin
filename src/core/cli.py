@@ -40,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("user", help="account name from src/tokens.toml")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    commands.add_parser("servers", help="list servers in src/servers.toml")
+    commands.add_parser("servers", help="list your servers")
 
     channels = commands.add_parser("channels", help="list a server's text channels")
     channels.add_argument("guild", help="server name or id")
@@ -238,16 +238,13 @@ def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
 
 async def run(args: argparse.Namespace) -> None:
     config = open_toml("servers")
-    if args.command == "servers":
-        for name, entry in config.get("servers", {}).items():
-            print(f"{name}\t{entry.get('id')}")
-        return
-
     token = resolve_user_token(args.user)
     client = discord.Client()
     try:
         await client.login(token)
-        if args.command == "channels":
+        if args.command == "servers":
+            print("\n".join(serf.server_lines(await client.fetch_guilds(), config)))
+        elif args.command == "channels":
             guild_id = _guild_id(config, args.guild)
             for channel in await _guild_channels(client, guild_id):
                 print(f"{channel.id}\t{channel}")

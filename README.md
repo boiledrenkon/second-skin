@@ -76,7 +76,7 @@ pal = 123456789012345678
 ## CLI
 
 ```sh
-./cli me servers                              # names in servers.toml
+./cli me servers                              # all your servers, with ids
 ./cli me channels myserver                    # channel ids in a server
 ./cli me note ad 01212024 -s myserver         # one day of a server's gen channel
 ./cli me note gn 01212024 -g myserver --key 5 # listed users, whole server
@@ -101,7 +101,8 @@ All commands are prefixed with `¡`.
 | --- | --- |
 | `¡set_server [where]` | Connect to a server: its name, its name in `servers.toml`, or its id. On its own, the one you're in. |
 | `¡set_channel [where]` | Pick a channel or thread: its name, a `#mention` or its id. On its own, the one you're in. |
-| `¡which_connection [l]` | Show current connection (`l` lists configured servers). |
+| `¡which_connection` | Show current connection. |
+| `¡list [servers\|channels] [here]` | List your servers, or the connected server's channels and active threads. Prints in the terminal; `here` replies in Discord instead, where others may see it. |
 | `¡reset_connection` | Disconnect. |
 | `¡sendto <text...>` | Send a message to the connected channel. |
 | `¡reset_cfg` | Reload `servers.toml`. |

@@ -1,6 +1,7 @@
 import argparse
 import logging
 import sys
+from functools import partial
 from typing import Any, Optional, Sequence
 
 import discord
@@ -8,6 +9,9 @@ from discord.ext import commands
 
 from src.core import chisel, serf
 from src.util import open_toml, resolve_input, resolve_user_token, resolve_users
+
+MAX_GATEWAY_MESSAGE = 256 * 1024 * 1024  # bytes
+MAX_CHAT_MESSAGE = 2000  # characters
 
 
 def location(server: dict) -> str:
@@ -17,6 +21,17 @@ def location(server: dict) -> str:
     return f"{channel}::{guild}" if guild else str(channel)
 
 
+def pages(lines: list[str]) -> list[str]:
+    """Join lines into as few chat messages as they fit in."""
+    joined: list[str] = []
+    for line in lines:
+        if joined and len(joined[-1]) + 1 + len(line) <= MAX_CHAT_MESSAGE:
+            joined[-1] += f"\n{line}"
+        else:
+            joined.append(line)
+    return joined
+
+
 class MessageCollector(commands.Bot):
     def __init__(self, account: str, extras: Sequence[type[commands.Cog]] = ()) -> None:
         super().__init__(
@@ -24,6 +39,11 @@ class MessageCollector(commands.Bot):
             self_bot=True,
             help_command=None,
             chunk_guilds_at_startup=False,  # member lists aren't used
+        )
+        # Discord's first message lists every server you're in. Over the default
+        # 4 MB, the connection drops and retries forever without an error.
+        self.http.ws_connect = partial(
+            self.http.ws_connect, max_message_size=MAX_GATEWAY_MESSAGE
         )
         self.account = account  # name in tokens.toml
         self.cog_types = (Core, *extras)
@@ -64,14 +84,36 @@ class Core(commands.Cog):
     # CHANNEL / SERVER CONNECTION
     # ------------------------------------------------------------------
     @commands.command()
-    async def which_connection(self, ctx: commands.Context, flag: Optional[str] = None) -> None:
+    async def which_connection(self, ctx: commands.Context) -> None:
         if self.bot.server is not None:
             await ctx.send(f"Now connected to: {location(self.bot.server)}")
         else:
             await ctx.send("Not connected currently")
-            if flag == "l":
-                channels = "\n".join(f"{srv}" for srv in self.bot.config.get("servers"))
-                await ctx.send(f"list: \n{channels}")
+
+    @commands.command(name="list")
+    async def list_(self, ctx: commands.Context, *options: str) -> None:
+        """¡list [servers | channels] [here]"""
+        unknown = set(options) - {"servers", "channels", "here"}
+        if unknown:
+            await ctx.send(f"Unknown option: {', '.join(sorted(unknown))}")
+            return
+        guild = self.bot.server.get("server") if self.bot.server else None
+        if "channels" in options:
+            guild = guild or ctx.guild
+            if guild is None:
+                await ctx.send("Set a server first")
+                return
+        elif "servers" in options:
+            guild = None
+        if guild is None:
+            lines = serf.server_lines(self.bot.guilds, self.bot.config)
+        else:
+            lines = serf.channel_lines(guild)
+        if "here" not in options:
+            print("\n".join(lines))  # only you can see the terminal
+            return
+        for page in pages(lines):
+            await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
 
     def _find_server(self, where: str) -> Optional[discord.Guild]:
         """A server by its name in servers.toml, its name in Discord, or its id."""
