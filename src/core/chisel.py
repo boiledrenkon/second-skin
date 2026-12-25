@@ -3,7 +3,7 @@ import json
 import os
 import re
 from hashlib import sha256
-from random import random
+from secrets import token_hex
 from typing import Any, Iterator, Optional
 
 from src.core.stone import form, join
@@ -25,7 +25,8 @@ def _folder(kind) -> str:
 
 def _name(form_id, kind) -> str:
     suffix, extension = MODES[kind]
-    return f"{gend()}{suffix.format(form_id=form_id)}-{random()}.{extension}"
+    # Not random(): discord.py-self reseeds it with a constant, so names repeat.
+    return f"{gend()}{suffix.format(form_id=form_id)}-{token_hex(8)}.{extension}"
 
 
 def writer(tons, form_id, kind="logs") -> str:

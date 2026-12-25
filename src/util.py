@@ -2,6 +2,8 @@ from datetime import datetime as dt
 from inspect import iscoroutinefunction
 from functools import wraps
 import os
+from zoneinfo import ZoneInfo
+
 import toml as tl
 
 
@@ -58,11 +60,24 @@ def resolve_user_token(name):
     )
 
 
-def resolve_input(start_date, cache_size):
+def resolve_zone(config) -> ZoneInfo:
+    """The timezone typed dates are in, from servers.toml."""
+    name = config.get("timezone", "UTC")
+    try:
+        return ZoneInfo(name)
+    except (LookupError, OSError, TypeError, ValueError):
+        raise ValueError(
+            f"Bad timezone {name!r} in src/servers.toml: use a name like Europe/Paris"
+        ) from None
+
+
+def resolve_input(start_date, cache_size, config):
     if start_date:
         if len(start_date) != 8 or not start_date.isdigit():
             raise ValueError(f"Bad date '{start_date}': use MMDDYYYY")
-        start_date = dt.strptime(start_date, "%m%d%Y")
+        start_date = dt.strptime(start_date, "%m%d%Y").replace(
+            tzinfo=resolve_zone(config)
+        )
     if cache_size:
         cache_size = int(cache_size)
     return start_date or None, cache_size

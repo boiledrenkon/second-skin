@@ -6,6 +6,7 @@ import discord
 
 HISTORY_PAUSE = 0.25
 DELETE_PAUSE = 2
+THREAD_ARCHIVED = 50083  # Discord error code
 
 
 class Intern:
@@ -25,7 +26,7 @@ class Intern:
         users: Optional[Collection[int]] = None,
         cursor: Optional[int] = None,
     ) -> None:
-        """Prepare a collection run. Dates are naive UTC, like created_at.
+        """Prepare a collection run. start needs a timezone.
 
         cursor is the id of the last message an earlier run got to.
         """
@@ -98,15 +99,17 @@ class Intern:
         if land == "d":
             if self._start is None:
                 raise ValueError("Flag d needs a date")
+            # Midnight to midnight, even if the clocks change in between.
             self._end = self._start + timedelta(days=1)
         self._ama_cb = self._how_to_div(sea)
         self._reap_cb = self._how_to_reap(land)
 
     async def ama(self) -> Optional[list[Any]]:
         """Next page of matching messages, or None once the channel runs out."""
-        whisps = await self._channel.history(
+        history = self._channel.history(
             limit=200, oldest_first=True, after=self._cursor
-        ).flatten()
+        )
+        whisps = [whisp async for whisp in history]
         if not whisps:
             return None
         self._cursor = whisps[-1]
@@ -146,7 +149,8 @@ class Intern:
     async def shred(self, whisps: Optional[list[Any]] = None) -> tuple[int, int]:
         """Delete whisps (default: whisp_cache) and return (deleted, skipped).
 
-        Messages Discord won't delete, such as system messages, are skipped.
+        Messages Discord won't delete, such as system messages and those in
+        archived threads, are skipped.
         """
         if whisps is None:
             whisps = self.whisp_cache
@@ -162,7 +166,10 @@ class Intern:
             await asyncio.sleep(DELETE_PAUSE)
             try:
                 await whisp.delete()
-            except (discord.Forbidden, discord.NotFound) as e:
+            except discord.HTTPException as e:
+                refused = isinstance(e, (discord.Forbidden, discord.NotFound))
+                if not refused and e.code != THREAD_ARCHIVED:
+                    raise
                 skipped += 1
                 print(f" skipped: {e}")
         print(

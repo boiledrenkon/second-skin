@@ -63,6 +63,8 @@ eln = "your-elevenlabs-api-key"  # experimental: voice replies
 `src/servers.toml` — the channels/servers you operate in:
 
 ```toml
+timezone = "Europe/Paris"      # for the dates you type
+
 [servers.myserver]
 id  = 123456789012345678   # guild (server) id
 gen = 123456789012345678   # channel id to connect to
@@ -77,14 +79,15 @@ pal = 123456789012345678
 ./cli me servers                              # names in servers.toml
 ./cli me channels myserver                    # channel ids in a server
 ./cli me note ad 01212024 -s myserver         # one day of a server's gen channel
-./cli me note gn 01212024 -g myserver --key 5 # listed users, every text channel
+./cli me note gn 01212024 -g myserver --key 5 # listed users, whole server
 ./cli me delete mk 01212024 20 -c 1234567890  # 20 of your messages in one channel
 ./cli me sendto -s myserver hello there
 ```
 
-Where: `-s` a server's `gen` channel, `-c` a channel or DM id, `-g` a whole server
-(name or id). `delete` only takes your own messages (`m`) and asks first; `-y`
-skips that.
+Where: `-s` a server's `gen` channel, `-c` a channel, thread or DM id, `-g` a whole
+server (name or id) including its threads and forum posts. `delete` only takes your
+own messages (`m`) and asks first; `-y` skips that. It skips messages Discord won't
+delete, such as those in archived threads.
 
 `note` saves as it goes. If it stops early, run the same command again to
 continue; to start over instead, delete `scrolls/partial/` first.
@@ -125,7 +128,7 @@ Models are set in `src/experimental/models.toml`.
 ### Collection flags (`<scope><reap>`)
 
 Two letters select **whose** messages and
-**how far** to collect, from a `MMDDYYYY` (UTC) start date.
+**how far** to collect, from a `MMDDYYYY` start date.
 
 **Scope** (whose messages):
 

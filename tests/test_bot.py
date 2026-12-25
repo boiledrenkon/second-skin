@@ -26,6 +26,8 @@ EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat"
 class BotTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bot = bot.MessageCollector("me")
+        await self.bot._async_setup_hook()  # what login() does first
+        await self.bot.setup_hook()
         self.state = self.bot._connection
         self.state.user = discord.ClientUser(state=self.state, data=user(ME))
         self.dm = discord.DMChannel(
@@ -114,7 +116,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({c.name for c in self.bot.commands}, CORE)
         from src.experimental.cog import Experimental
 
-        self.bot.add_cog(Experimental(self.bot))
+        await self.bot.add_cog(Experimental(self.bot))
         self.assertEqual({c.name for c in self.bot.commands}, CORE | EXPERIMENTAL)
 
     async def test_set_channel_without_access_keeps_the_old_one(self):
@@ -127,7 +129,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
     async def test_repeat_stops(self):
         from src.experimental import cog
 
-        self.bot.add_cog(cog.Experimental(self.bot))
+        await self.bot.add_cog(cog.Experimental(self.bot))
         real_sleep = asyncio.sleep
         with mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()) as send, \
              mock.patch.object(cog, "asyncio", SimpleNamespace(sleep=lambda _: real_sleep(0.001))):
@@ -141,7 +143,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_my_own_reaction_triggers_a_voice_reply(self):
         from src.experimental import cog
 
-        self.bot.add_cog(cog.Experimental(self.bot))
+        await self.bot.add_cog(cog.Experimental(self.bot))
         pal = self.state.store_user(user(PAL))
         with mock.patch.object(cog.studio, "go", return_value=__file__) as go, \
              mock.patch.object(discord.abc.Messageable, "send", mock.AsyncMock()):
@@ -157,7 +159,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         from src.experimental import cog, stalker
 
         extra = cog.Experimental(self.bot)
-        self.bot.add_cog(extra)
+        await self.bot.add_cog(extra)
         pal = self.state.store_user(user(PAL))
         guild = discord.Guild(state=self.state, data={"id": GUILD, "name": "Home"})
         home = discord.TextChannel(state=self.state, guild=guild, data={

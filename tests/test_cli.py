@@ -1,13 +1,15 @@
-"""End-to-end CLI tests: the real discord.py client against a local fake API.
+"""End-to-end CLI tests: the real discord.py-self client against a local fake API.
 
 Run from the repo root: .venv/bin/python -m unittest
 """
 import contextlib
 import io
 import json
+import os
 import tempfile
+import time
 import unittest
-from datetime import datetime as dt, timedelta
+from datetime import datetime as dt, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -19,7 +21,8 @@ from src.core import chisel, cli, serf
 ME, PAL, STRANGER = "1", "2", "3"
 GUILD = "500"
 GENERAL, NEWS, SECRET, FORUM, EMPTY, DM = "600", "601", "602", "603", "604", "700"
-START = dt(2024, 1, 21)
+THREAD, OLD_THREAD, POST = "800", "801", "802"
+START = dt(2024, 1, 21, tzinfo=timezone.utc)
 CONFIG = {
     "servers": {"home": {"id": int(GUILD), "gen": int(GENERAL)}},
     "users": {"pal": int(PAL)},
@@ -34,7 +37,7 @@ def message(when, author, channel, n=0, **extra):
     snowflake = discord.utils.time_snowflake(when) + n
     return {
         "id": str(snowflake), "channel_id": channel, "author": user(author),
-        "content": f"msg {n}", "timestamp": when.isoformat() + "+00:00",
+        "content": f"msg {n}", "timestamp": when.isoformat(),
         "edited_timestamp": None, "tts": False, "mention_everyone": False,
         "mentions": [], "mention_roles": [], "attachments": [], "embeds": [],
         "pinned": False, "type": 0, **extra,
@@ -42,15 +45,24 @@ def message(when, author, channel, n=0, **extra):
 
 
 def reply(data, status=200):
-    # Exact content type, as Discord sends it; discord.py won't parse otherwise.
+    # Exact content type, as Discord sends it; the library won't parse otherwise.
     return web.Response(
         body=json.dumps(data).encode(), status=status,
         headers={"Content-Type": "application/json"},
     )
 
 
+async def fake_headers(cls, *_):
+    """Stands in for a lookup of current browser details on the internet."""
+    return cls(platform="Windows", major_version=140, encoded_super_properties="",
+               super_properties={"browser_user_agent": "test"})
+
+
 class FakeDiscord:
     def __init__(self):
+        self.threads = {}  # thread id -> channel id
+        self.archived = set()  # threads that refuse deletions
+        self.thread_pages = 0
         self.messages = {GENERAL: [], NEWS: [], EMPTY: []}
         self.undeletable = set()
         self.fail_after = None  # history requests allowed before a 400
@@ -64,6 +76,7 @@ class FakeDiscord:
         app.router.add_get("/guilds/{g}/channels", self.channels)
         app.router.add_get("/channels/{c}", self.channel)
         app.router.add_get("/channels/{c}/messages", self.history)
+        app.router.add_get("/channels/{c}/threads/search", self.search_threads)
         app.router.add_post("/channels/{c}/messages", self.send)
         app.router.add_delete("/channels/{c}/messages/{m}", self.delete)
         return app
@@ -74,6 +87,32 @@ class FakeDiscord:
         return {"id": channel_id, "type": kind, "guild_id": GUILD, "name": names[channel_id],
                 "position": int(channel_id), "permission_overwrites": []}
 
+    def add_thread(self, thread, channel, messages):
+        self.threads[thread] = channel
+        self.messages[thread] = messages
+
+    def _thread(self, thread):
+        messages = self.messages[thread]
+        return {"id": thread, "type": 11, "guild_id": GUILD, "parent_id": self.threads[thread],
+                "owner_id": PAL, "name": f"thread{thread}",
+                "message_count": len(messages), "member_count": 1, "rate_limit_per_user": 0,
+                "last_message_id": messages[-1]["id"] if messages else None,
+                "thread_metadata": {"archived": thread in self.archived, "locked": False,
+                                    "auto_archive_duration": 1440,
+                                    "archive_timestamp": START.isoformat()}}
+
+    async def search_threads(self, request):
+        channel, query = request.match_info["c"], request.query
+        if channel == SECRET:
+            return reply({"code": 50001, "message": "Missing Access"}, status=403)
+        assert (query["sort_by"], query["sort_order"]) == ("creation_time", "desc")
+        self.thread_pages += 1
+        before, limit = int(query.get("max_id", 1 << 63)), int(query["limit"])
+        found = sorted((int(t) for t, c in self.threads.items() if c == channel and int(t) < before),
+                       reverse=True)
+        return reply({"threads": [self._thread(str(t)) for t in found[:limit]], "members": [],
+                      "has_more": len(found) > limit, "total_results": len(found)})
+
     async def me(self, request):
         return reply(user(ME))
 
@@ -82,11 +121,14 @@ class FakeDiscord:
                                   "features": [], "owner_id": ME, "region": "x"})
 
     async def channels(self, request):
-        return reply([self._channel(c) for c in (GENERAL, NEWS, SECRET, FORUM, EMPTY)])
+        unknown = {**self._channel(EMPTY), "id": "605", "type": 99}
+        return reply([self._channel(c) for c in (GENERAL, NEWS, SECRET, FORUM, EMPTY)] + [unknown])
 
     async def channel(self, request):
         if request.match_info["c"] == DM:
             return reply({"id": DM, "type": 1, "recipients": [user(PAL)]})
+        if request.match_info["c"] in self.threads:
+            return reply(self._thread(request.match_info["c"]))
         return reply(self._channel(request.match_info["c"]))
 
     async def history(self, request):
@@ -108,6 +150,8 @@ class FakeDiscord:
 
     async def delete(self, request):
         channel, target = request.match_info["c"], request.match_info["m"]
+        if channel in self.archived:
+            return reply({"code": 50083, "message": "Thread is archived"}, status=400)
         if target in self.undeletable:
             return reply({"code": 50021, "message": "System message"}, status=403)
         self.messages[channel] = [m for m in self.messages[channel] if m["id"] != target]
@@ -116,6 +160,12 @@ class FakeDiscord:
 
 class CliTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Not UTC, so that a date without a timezone shows up as a wrong result.
+        zone = mock.patch.dict(os.environ, TZ="America/New_York")
+        zone.start()
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(zone.stop)  # cleanups run in reverse: this one first
         self.discord = FakeDiscord()
         # 500 hourly messages, authors cycling me / pal / stranger.
         self.discord.messages[GENERAL] = [
@@ -138,6 +188,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         self.logs = Path(scratch.name) / "scrolls" / "logs"
         for patch in (
             mock.patch.object(discord.http.Route, "BASE", f"http://127.0.0.1:{port}"),
+            mock.patch.object(discord.utils.Headers, "default", classmethod(fake_headers)),
             mock.patch.object(chisel, "BASE_DIR", scratch.name),
             mock.patch.object(serf, "HISTORY_PAUSE", 0),
             mock.patch.object(serf, "DELETE_PAUSE", 0),
@@ -274,6 +325,82 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
                 out = await self.cli(f"note an {place}")
                 self.assertEqual(Path(out.split()[-1]).parent, self.logs / folder)
 
+    async def test_exports_never_share_a_name(self):
+        for _ in range(3):
+            await self.cli("note an -c 600")
+        self.assertEqual(len(self.saved()), 3)
+
+    async def test_dates_are_in_the_configured_timezone(self):
+        # New York's clocks went forward on this day, so it was 23 hours long.
+        self.discord.messages[GENERAL] = [
+            message(dt(2024, 3, 10, tzinfo=timezone.utc) + timedelta(hours=n), ME, GENERAL, n)
+            for n in range(48)
+        ]
+        with mock.patch.dict(CONFIG, timezone="America/New_York"):
+            await self.cli("note ad 03102024 -s home")
+            await self.cli("delete md 03102024 -s home", answer="n")
+        [log] = self.saved()
+        self.assertEqual(len(log), 23)
+        self.assertEqual((log[0]["created_at"], log[-1]["created_at"]),
+                         ("2024-03-10 05:00:00+00:00", "2024-03-11 03:00:00+00:00"))
+        self.assertIn("2024-03-10 to 2024-03-10", self.prompt.call_args.args[0])
+
+    async def test_bad_timezone(self):
+        for zone in ("Mars/Base", "", "../etc", 5):
+            with self.subTest(zone), mock.patch.dict(CONFIG, timezone=zone), \
+                 self.assertRaisesRegex(ValueError, "timezone"):
+                await self.cli("note an 01212024 -s home")
+
+    def hours(self, channel, *hours, author=ME):
+        return [message(START + timedelta(hours=n), author, channel, n) for n in hours]
+
+    async def test_note_guild_includes_threads_and_forum_posts(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2))
+        self.discord.add_thread(OLD_THREAD, GENERAL, self.hours(OLD_THREAD, 3))
+        self.discord.archived = {OLD_THREAD}
+        self.discord.add_thread(POST, FORUM, self.hours(POST, 4, 5, 6))
+        await self.cli("note mn 01212024 -g home --key 2")
+        [log] = self.saved()
+        counts = {name: sum(m["channel"] == name for m in log)
+                  for name in ("general", "news", "thread800", "thread801", "thread802")}
+        self.assertEqual(counts, {"general": 166, "news": 1, "thread800": 2,
+                                  "thread801": 1, "thread802": 3})
+        self.assertEqual({m["guild"] for m in log}, {"Home"})
+
+    async def test_note_guild_pages_through_threads(self):
+        threads = [str(n) for n in range(1000, 1060)]
+        for thread in threads:
+            self.discord.add_thread(thread, FORUM, self.hours(thread, 1))
+        await self.cli("note an -g home --key 2")
+        found = [m["channel"] for m in self.saved()[0] if m["channel"].startswith("thread")]
+        self.assertEqual(found, [f"thread{thread}" for thread in threads])
+        self.assertEqual(self.discord.thread_pages, 3 + 3)  # forum, then one per text channel
+
+    async def test_note_guild_skips_threads_that_ended_before_the_date(self):
+        self.discord.add_thread(THREAD, FORUM, self.hours(THREAD, 1))
+        self.discord.add_thread(POST, FORUM, self.hours(POST, 24))  # first moment of the 22nd
+        self.discord.messages[GENERAL] = self.discord.messages[NEWS] = []
+        await self.cli("note an 01222024 -g home")
+        self.assertEqual(len(self.saved()[0]), 1)
+        # One for each of three empty text channels, two for the post, none for the thread.
+        self.assertEqual(self.discord.history_calls, 5)
+
+    async def test_note_and_delete_in_one_thread(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2) + self.hours(THREAD, 3, author=PAL))
+        out = await self.cli(f"note an -c {THREAD}")
+        self.assertEqual(Path(out.split()[-1]).parent, self.logs / "me/Home/thread800")
+        self.assertEqual(len(self.saved()[0]), 3)
+        await self.cli(f"delete mn -c {THREAD} --yes")
+        self.assertEqual({m["author"]["id"] for m in self.discord.messages[THREAD]}, {PAL})
+
+    async def test_delete_guild_covers_threads_but_skips_archived_ones(self):
+        self.discord.add_thread(THREAD, GENERAL, self.hours(THREAD, 1, 2))
+        self.discord.add_thread(OLD_THREAD, GENERAL, self.hours(OLD_THREAD, 3))
+        self.discord.archived = {OLD_THREAD}
+        out = await self.cli("delete mn -g home --yes")
+        self.assertIn(f"Deleted {166 + 1 + 2}, skipped 1", out)
+        self.assertEqual((self.count(THREAD), self.count(OLD_THREAD)), (0, 1))
+
     def test_folder_names_stay_inside_logs(self):
         for name, folder in (("a/b: c", "a_b_ c"), ("..", "_"), ("", "_"), ("🎄 chat", "🎄 chat")):
             self.assertEqual(chisel._safe(name), folder)
@@ -338,7 +465,7 @@ class CliTest(unittest.IsolatedAsyncioTestCase):
         await self.cli("sendto -s home hello there")
         self.assertEqual(self.discord.sent, [(GENERAL, "hello there")])
 
-    async def test_channels_survives_types_discord_py_does_not_know(self):
+    async def test_channels_lists_only_text_channels(self):
         out = await self.cli("channels home")
         self.assertEqual(out.split(), [GENERAL, "general", NEWS, "news", SECRET, "secret", EMPTY, "empty"])
 

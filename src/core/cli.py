@@ -6,15 +6,23 @@
 import argparse
 import asyncio
 import sys
+from datetime import datetime as dt, tzinfo
 from typing import Any, Callable, Optional
 
 import discord
 
-from src.core import chisel
+from src.core import chisel, serf
 from src.core.serf import Intern
-from src.util import open_toml, resolve_input, resolve_user_token, resolve_users
+from src.util import (
+    open_toml,
+    resolve_input,
+    resolve_user_token,
+    resolve_users,
+    resolve_zone,
+)
 
 TEXT_CHANNEL_TYPES = (0, 5)  # text, announcement
+FORUM_CHANNEL_TYPES = (15, 16)  # forum, media; these only hold threads
 
 
 # ------------------------------------------------------------------------------
@@ -65,10 +73,10 @@ def _add_place(parser: argparse.ArgumentParser) -> Any:
 
 def _add_collection(parser: argparse.ArgumentParser, flags: list[str]) -> None:
     parser.add_argument("flags", choices=flags, metavar="flags", help=", ".join(flags))
-    parser.add_argument("date", nargs="?", help="start date, MMDDYYYY (UTC)")
+    parser.add_argument("date", nargs="?", help="start date, MMDDYYYY")
     parser.add_argument("target", nargs="?", help="message count, for k")
     _add_place(parser).add_argument(
-        "-g", "--guild", help="server name or id; covers every text channel"
+        "-g", "--guild", help="server name or id; covers every text channel and thread"
     )
 
 
@@ -94,28 +102,82 @@ async def _channel(client: discord.Client, channel_id: int) -> Any:
     channel = await client.fetch_channel(channel_id)
     if not isinstance(channel, discord.abc.Messageable):
         raise ValueError(f"{channel_id} is not a text channel")
-    # Without a gateway there is no guild cache, so fetch_channel leaves a bare
-    # Object here; the full message formats need a real Guild.
-    if isinstance(getattr(channel, "guild", None), discord.Object):
+    # Without a gateway there is no guild cache, so fetch_channel leaves a
+    # nameless placeholder here; folders and full formats need the real one.
+    if getattr(channel, "guild", None) is not None:
         channel.guild = await client.fetch_guild(channel.guild.id)
     return channel
 
 
-async def _guild_channels(client: discord.Client, guild_id: int) -> list[Any]:
-    # Not Guild.fetch_channels(): 1.7.3 raises on channel types it doesn't know,
-    # so a single forum channel would break the whole server.
+async def _guild_channels(
+    client: discord.Client, guild_id: int, types: tuple[int, ...] = TEXT_CHANNEL_TYPES
+) -> list[Any]:
+    # Not Guild.fetch_channels(): it raises on channel types it doesn't know, so
+    # a single new kind of channel would break the whole server.
     guild = await client.fetch_guild(guild_id)
     data = await client.http.get_all_guild_channels(guild_id)
     return [
-        discord.TextChannel(state=client._connection, guild=guild, data=d)
+        (discord.ForumChannel if d["type"] in FORUM_CHANNEL_TYPES else discord.TextChannel)(
+            state=client._connection, guild=guild, data=d
+        )
         for d in sorted(data, key=lambda d: d["position"])
-        if d["type"] in TEXT_CHANNEL_TYPES
+        if d["type"] in types
     ]
+
+
+async def _threads(client: discord.Client, channel: Any) -> list[Any]:
+    """Every thread in a channel that you can read, oldest first."""
+    # Only this endpoint, which the library doesn't wrap, lists active threads
+    # without a gateway. It returns archived and private ones too.
+    route = discord.http.Route(
+        "GET", "/channels/{channel_id}/threads/search", channel_id=channel.id
+    )
+    params = {"sort_by": "creation_time", "sort_order": "desc", "limit": 25}
+    threads: list[Any] = []
+    while True:
+        data = await client.http.request(route, params=params)
+        threads += [
+            discord.Thread(guild=channel.guild, state=client._connection, data=d)
+            for d in data["threads"]
+        ]
+        await asyncio.sleep(serf.HISTORY_PAUSE)
+        if not data["threads"] or not data["has_more"]:
+            return threads[::-1]
+        params["max_id"] = threads[-1].id
+
+
+async def _guild_places(
+    client: discord.Client, guild_id: int, start: Optional[dt]
+) -> list[Any]:
+    """A server's text channels, each followed by its threads, and forum posts.
+
+    Threads with no messages since start are left out.
+    """
+    since = discord.utils.time_snowflake(start) if start else 0
+    places: list[Any] = []
+    types = TEXT_CHANNEL_TYPES + FORUM_CHANNEL_TYPES
+    for channel in await _guild_channels(client, guild_id, types):
+        forum = isinstance(channel, discord.ForumChannel)
+        if not forum:
+            places.append(channel)
+        try:
+            threads = await _threads(client, channel)
+        except discord.Forbidden:
+            if forum:  # for a text channel, _collect says so
+                print(f"Skipped {channel}: no access")
+            continue
+        places += [
+            thread
+            for thread in threads
+            if thread.last_message_id is None or thread.last_message_id >= since
+        ]
+    return places
 
 
 async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     if getattr(args, "guild", None):
-        return await _guild_channels(client, _guild_id(config, args.guild))
+        start, _ = resolve_input(args.date, args.target, config)
+        return await _guild_places(client, _guild_id(config, args.guild), start)
     return [await _channel(client, _channel_id(config, args))]
 
 
@@ -124,7 +186,7 @@ async def _places(client: discord.Client, config: dict, args: Any) -> list[Any]:
 # ------------------------------------------------------------------------------
 async def _checked_places(client: discord.Client, config: dict, args: Any) -> list[Any]:
     """_places, but bad dates or flags fail before any request."""
-    start, target = resolve_input(args.date, args.target)
+    start, target = resolve_input(args.date, args.target, config)
     Intern(client.user).setup(args.flags, None, start, target, resolve_users(config))
     return await _places(client, config, args)
 
@@ -141,7 +203,7 @@ async def _collect(
 
     Continues from ledger, if given.
     """
-    start, target = resolve_input(args.date, args.target)
+    start, target = resolve_input(args.date, args.target, config)
     users = resolve_users(config)
     intern = Intern(client.user)
     count = ledger.count if ledger else 0
@@ -168,7 +230,7 @@ async def _note(client: discord.Client, config: dict, args: Any) -> None:
     if not places:
         print("No messages found")
         return
-    start, target = resolve_input(args.date, args.target)
+    start, target = resolve_input(args.date, args.target, config)
     if args.guild:
         place = f"guild {_guild_id(config, args.guild)}"
     else:
@@ -189,15 +251,15 @@ async def _delete(client: discord.Client, config: dict, args: Any) -> None:
     if not whisps:
         print("No messages found")
         return
-    if not args.yes and not _confirm(whisps):
+    if not args.yes and not _confirm(whisps, resolve_zone(config)):
         return
     deleted, skipped = await Intern(client.user).shred(whisps)
     print(f"Deleted {deleted}, skipped {skipped}")
 
 
-def _confirm(whisps: list[Any]) -> bool:
-    first = min(whisp.created_at for whisp in whisps)
-    last = max(whisp.created_at for whisp in whisps)
+def _confirm(whisps: list[Any], zone: tzinfo) -> bool:
+    first = min(whisp.created_at for whisp in whisps).astimezone(zone)
+    last = max(whisp.created_at for whisp in whisps).astimezone(zone)
     places = ", ".join(dict.fromkeys(str(whisp.channel) for whisp in whisps))
     try:
         answer = input(
@@ -207,15 +269,6 @@ def _confirm(whisps: list[Any]) -> bool:
     except EOFError:
         return False
     return answer.strip().lower() in ("y", "yes")
-
-
-async def _login(client: discord.Client, token: str) -> None:
-    await client.login(token, bot=False)
-    # discord.py only fills in client.user from the gateway's READY event.
-    # Without it, "my messages" matches nothing.
-    data = await client.http.request(discord.http.Route("GET", "/users/@me"))
-    state = client._connection
-    state.user = discord.ClientUser(state=state, data=data)
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -228,7 +281,7 @@ async def run(args: argparse.Namespace) -> None:
     token = resolve_user_token(args.user)
     client = discord.Client()
     try:
-        await _login(client, token)
+        await client.login(token)
         if args.command == "channels":
             guild_id = _guild_id(config, args.guild)
             for channel in await _guild_channels(client, guild_id):

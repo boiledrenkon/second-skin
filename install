@@ -60,4 +60,23 @@ for config in tokens servers; do
         echo "Fill in src/$config.toml"
     fi
 done
+.venv/bin/python - <<'PY'
+from zoneinfo import ZoneInfo
+import toml
+from tzlocal import get_localzone_name
+
+path = "src/servers.toml"
+with open(path) as f:
+    text = f.read()
+if "timezone" not in toml.loads(text):
+    try:
+        zone = get_localzone_name()
+        ZoneInfo(zone)
+    except Exception:
+        zone = "UTC"
+    # At the top: further down it would belong to a [table].
+    with open(path, "w") as f:
+        f.write(f'timezone = "{zone}"  # for the dates you type\n\n{text}')
+    print(f"Set timezone to {zone} in {path}")
+PY
 echo "Installed. Start with ./cli --help or ./run --help"
