@@ -163,8 +163,9 @@ Open any agent that can run commands (Claude Code, Codex, Cursor...) in this fol
 - "What did we decide about the trip in myserver?"
 - "Find everything I wrote about my old job and delete it."
 
-[`AGENTS.md`](AGENTS.md) tells it how, and to ask you before it deletes or sends anything.
-That is an instruction, not a lock: keep your agent's own command approval on.
+[`AGENTS.md`](AGENTS.md) tells it how. It asks before deleting or sending only if your
+request leaves something open. That is an instruction, not a lock: to approve every command
+yourself, keep your agent's own command approval on.
 
 > ⚠️ Messages the agent reads, including other people's, are sent to its AI provider.
 

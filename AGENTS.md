@@ -18,25 +18,31 @@ loading all of it. If `note` stops early, run the same command again to continue
 
 ## Deleting
 
-Deletion is permanent. Always:
+1. Find the messages: `note me <how> <where> --format full-list`. For the last one, `<how>` is
+   `num 1` with `--newest`. On a channel this includes its threads.
+2. Pick them from that file. Each one's link is its `jump_url`.
+3. Ask only if you had to interpret: you chose the messages by topic, or more than one person,
+   place or message fits. "Delete my last message to pal" needs no question if there is one pal.
+4. `delete-links <link...> -y`, with only the messages the user named or said yes to.
+5. Remove the file from step 1 with `rm -f`, also if the user says no. It's a working copy, not a
+   backup. Leave every other export alone.
 
-1. Save the candidates: `note me <how> <where> --format full-list`. On a channel this
-   includes its threads.
-2. Pick the messages from that file. Each one's link is its `jump_url`.
-3. Show the user how many, from where, the date range, and the messages themselves (a
-   sample if there are many). Ask.
-4. After a clear yes to that list: `delete-links <link...> -y`.
-
-Don't use `delete -y`: it searches again, and can match messages the user hasn't seen.
-Without `-y`, both commands wait for an answer in the terminal, and cancel if there isn't one.
+Don't use `delete -y`: it searches again, and can match messages nobody has looked at.
 
 Each message takes over 2 seconds, so run long deletions in the background. If one stops
 early, run the same command again.
 
 ## Sending
 
-Show the user the exact text and where it will go, and get a yes for each message. Quote the
-text as one argument, after `--`: `sendto -c <id> -- '<text>'`. It prints the message's link.
+If the user gave the text and it's clear where it goes, send it. If you wrote or changed the
+text, or the destination is a guess, show both and ask first. Quote the text as one argument,
+after `--`: `sendto -c <id> -- '<text>'`. It prints the message's link.
+
+## Talking to the user
+
+Be brief. Ask in one or two lines, with each message on one line: date, place and its text, cut
+short if long. For many, give the count, the date range and a few examples. Don't mention
+messages that aren't part of the request. When done, say so in one line, without file paths.
 
 ## Changing the code
 
