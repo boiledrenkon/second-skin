@@ -64,7 +64,7 @@ class Core(commands.Cog):
     # CHANNEL / SERVER CONNECTION
     # ------------------------------------------------------------------
     @commands.command()
-    async def which_channel(self, ctx: commands.Context, flag: Optional[str] = None) -> None:
+    async def which_connection(self, ctx: commands.Context, flag: Optional[str] = None) -> None:
         if self.bot.server is not None:
             await ctx.send(f"Now connected to: {location(self.bot.server)}")
         else:

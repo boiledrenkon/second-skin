@@ -101,7 +101,7 @@ All commands are prefixed with `¡`.
 | --- | --- |
 | `¡set_server [where]` | Connect to a server: its name, its name in `servers.toml`, or its id. On its own, the one you're in. |
 | `¡set_channel [where]` | Pick a channel or thread: its name, a `#mention` or its id. On its own, the one you're in. |
-| `¡which_channel [l]` | Show current connection (`l` lists configured servers). |
+| `¡which_connection [l]` | Show current connection (`l` lists configured servers). |
 | `¡reset_connection` | Disconnect. |
 | `¡sendto <text...>` | Send a message to the connected channel. |
 | `¡reset_cfg` | Reload `servers.toml`. |

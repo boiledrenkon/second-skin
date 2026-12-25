@@ -20,7 +20,7 @@ from tests.test_cli import (
     CONFIG, DM, GENERAL, GUILD, ME, PAL, START, THREAD, FakeDiscord, message, user,
 )
 
-CORE = {"reset_cfg", "which_channel", "set_server", "set_channel", "reset_connection", "sendto",
+CORE = {"reset_cfg", "which_connection", "set_server", "set_channel", "reset_connection", "sendto",
         "note", "nott", "delete", "delet"}
 EXPERIMENTAL = {"which_user", "set_user", "reset_user", "repeat", "reset_repeat", "where", "diagnostic"}
 
